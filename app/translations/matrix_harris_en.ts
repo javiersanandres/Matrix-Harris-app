@@ -1477,6 +1477,22 @@ Double-click to rename</translation>
         <translation>You will see where the licence was saved. Close the terminal and… congratulations! Open Matrix Harris Workshop again to enjoy its best version.</translation>
     </message>
     <message>
+        <source>Estos pasos crean tu cuenta de Gurobi. Al terminarlos, la guía sigue con la licencia. ¿Ya tienes cuenta? %1.</source>
+        <translation>These steps create your Gurobi account. Once you finish them, the guide goes on with the license. Already have an account? %1.</translation>
+    </message>
+    <message>
+        <source>Ve directamente a la licencia</source>
+        <translation>Go straight to the license</translation>
+    </message>
+    <message>
+        <source>Para seguir esta guía necesitas una cuenta de Gurobi. Si aún no la tienes, %1.</source>
+        <translation>To follow this guide you need a Gurobi account. If you do not have one yet, %1.</translation>
+    </message>
+    <message>
+        <source>créala siguiendo estos pasos</source>
+        <translation>create it by following these steps</translation>
+    </message>
+    <message>
         <source>Haz clic para ampliar</source>
         <translation>Click to enlarge</translation>
     </message>
@@ -1503,6 +1519,10 @@ Double-click to rename</translation>
     <message>
         <source>Siguiente  ›</source>
         <translation>Next  ›</translation>
+    </message>
+    <message>
+        <source>Crear la cuenta · Paso %1 de %2</source>
+        <translation>Creating the account · Step %1 of %2</translation>
     </message>
     <message>
         <source>Paso %1 de %2</source>

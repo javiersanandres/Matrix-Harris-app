@@ -33,11 +33,13 @@ namespace ui::gurobi {
         // Content
         // ============================================================================
 
-        // One screenshot: its number in the guide's folder (01.png, 02.png, ...)
-        // and, when a step has several, what this one shows.
+        // One screenshot: its number in a folder (01.png, 02.png, ...), the guide's
+        // own unless 'folder' says otherwise, and, when a step has several, what
+        // this one shows.
         struct Shot {
             int image;
             QString caption;
+            QString folder = {}; // under :/gurobi/; empty: the guide's
         };
 
         struct Step {
@@ -49,6 +51,10 @@ namespace ui::gurobi {
             QString title;
             QString folder; // under :/gurobi/
             std::vector<Step> steps;
+            // The first account_steps steps create a Gurobi account (see
+            // accountSteps): a part of their own, numbered apart, that the guide
+            // only enters on request. The guide opens on the step after them.
+            int account_steps = 0;
         };
 
         QString requirement() {
@@ -59,21 +65,30 @@ namespace ui::gurobi {
         const QString GUROBI_LINK = QStringLiteral(
             "<a href=\"https://www.gurobi.com/\" style=\"color:#4F46E5;\">www.gurobi.com</a>");
 
-        GuideContent installGuide() {
-            return { Tr::tr("Cómo instalar Gurobi"), QStringLiteral("instalar"), {
+        // Creating a Gurobi account: the first steps of installing it, and what
+        // getting a license needs first (its screenshots live in "instalar").
+        std::vector<Step> accountSteps(const QString& folder) {
+            auto shot = [&](int image) { return Shot{ image, {}, folder }; };
+            return {
                 { Tr::tr("Entra en %1, abre <b>Sign In</b> y, en el menú desplegable, haz clic "
                                  "en <b>Register</b>.").arg(GUROBI_LINK),
-                  { { 1, {} } } },
+                  { shot(1) } },
                 { Tr::tr("Rellena todos los campos con tu <b>correo institucional</b> y haz clic en <b>Next</b>."),
-                  { { 2, {} } } },
+                  { shot(2) } },
                 { Tr::tr("Selecciona <b>Academic</b>, introduce los datos de tu universidad y haz clic "
                                  "en <b>Next</b>."),
-                  { { 3, {} } } },
+                  { shot(3) } },
                 { Tr::tr("Escribe una contraseña y pulsa <b>Submit</b>."),
-                  { { 4, {} } } },
+                  { shot(4) } },
                 { Tr::tr("Busca en tu correo el código de verificación, escríbelo y pulsa "
                                  "<b>Confirm account and Sign In</b>."),
-                  { { 5, {} } } },
+                  { shot(5) } },
+            };
+        }
+
+        GuideContent installGuide() {
+            GuideContent guide{ Tr::tr("Cómo instalar Gurobi"), QStringLiteral("instalar"), accountSteps({}) };
+            std::vector<Step> rest = {
                 { Tr::tr("Llegarás al portal de usuario. Abre <b>Downloads</b> y elige "
                                  "<b>Download Center</b>."),
                   { { 6, {} } } },
@@ -93,11 +108,18 @@ namespace ui::gurobi {
                                  "<b>Yes</b>. Después solo te faltará la licencia gratuita: la guía está en "
                                  "<b>Ayuda › Cómo obtener una licencia de Gurobi</b>."),
                   { { 13, {} } } },
-            } };
+            };
+            guide.steps.insert(guide.steps.end(), rest.begin(), rest.end());
+            return guide;
         }
 
+        // The license needs an account: its steps come first, as a part of their
+        // own (account_steps), with the screenshots of the install guide.
         GuideContent licenseGuide() {
-            return { Tr::tr("Cómo obtener una licencia de Gurobi"), QStringLiteral("licencia"), {
+            GuideContent guide{ Tr::tr("Cómo obtener una licencia de Gurobi"), QStringLiteral("licencia"),
+                accountSteps(QStringLiteral("instalar")) };
+            guide.account_steps = static_cast<int>(guide.steps.size());
+            std::vector<Step> rest = {
                 { Tr::tr("<b>Conéctate a la red de tu universidad</b>, ya sea Eduroam o por VPN, y entra "
                                  "en %1. Abre <b>Sign In</b> y elige <b>Customer Login</b>, o haz clic en "
                                  "<b>My Account</b>.").arg(GUROBI_LINK),
@@ -132,7 +154,23 @@ namespace ui::gurobi {
                 { Tr::tr("Verás dónde se ha guardado la licencia. Cierra la terminal y… ¡enhorabuena! "
                                  "Vuelve a abrir el Taller Matrix Harris para disfrutar de su mejor versión."),
                   { { 13, {} } } },
-            } };
+            };
+            guide.steps.insert(guide.steps.end(), rest.begin(), rest.end());
+            return guide;
+        }
+
+        // The warning on a guide with an account part: on its own steps, that they
+        // need a Gurobi account, with a link to the steps that create one
+        // ("#account"); on the account steps, what they are for, with a link back
+        // ("#guide").
+        QString accountWarning(bool on_account_steps) {
+            const QString link = QStringLiteral("<a href=\"%1\" style=\"color:#4F46E5;\">%2</a>");
+            if (on_account_steps)
+                return Tr::tr("Estos pasos crean tu cuenta de Gurobi. Al terminarlos, la guía sigue con la "
+                    "licencia. ¿Ya tienes cuenta? %1.")
+                    .arg(link.arg(QStringLiteral("#guide"), Tr::tr("Ve directamente a la licencia")));
+            return Tr::tr("Para seguir esta guía necesitas una cuenta de Gurobi. Si aún no la tienes, %1.")
+                .arg(link.arg(QStringLiteral("#account"), Tr::tr("créala siguiendo estos pasos")));
         }
 
         // ============================================================================
@@ -209,7 +247,8 @@ namespace ui::gurobi {
             return pm;
         }
 
-        QWidget* makeRequirementBanner(QWidget* parent) {
+        // An amber warning banner with `html` in bold; its label in *label_out.
+        QWidget* makeWarningBanner(QWidget* parent, const QString& html, QLabel** label_out = nullptr) {
             auto* banner = new QFrame(parent);
             banner->setObjectName("requirement");
             banner->setStyleSheet(QStringLiteral(
@@ -221,12 +260,16 @@ namespace ui::gurobi {
             auto* icon = new QLabel(banner);
             icon->setPixmap(warningPixmap(24, parent ? parent->devicePixelRatioF() : qApp->devicePixelRatio()));
             row->addWidget(icon, 0, Qt::AlignVCenter);
-            auto* text = new QLabel(QStringLiteral("<b>%1</b>").arg(requirement()), banner);
+            auto* text = new QLabel(QStringLiteral("<b>%1</b>").arg(html), banner);
             text->setWordWrap(true);
+            text->setTextFormat(Qt::RichText);
             text->setStyleSheet(QStringLiteral("color: #7A4E00; font-size: 10pt;"));
             row->addWidget(text, 1);
+            if (label_out) *label_out = text;
             return banner;
         }
+
+        QWidget* makeRequirementBanner(QWidget* parent) { return makeWarningBanner(parent, requirement()); }
 
         // The step's number in a small gradient disc.
         class StepNumber : public QWidget {
@@ -390,12 +433,18 @@ namespace ui::gurobi {
         // ones already seen tinted. A click on a dot jumps to that step.
         class StepDots : public QWidget {
         public:
-            StepDots(int count, QWidget* parent) : QWidget(parent), count_(count) {
-                setFixedSize(count_ * (DOT + GAP) - GAP + (PILL - DOT), 18);
+            StepDots(int count, QWidget* parent) : QWidget(parent) {
+                setCount(count);
                 setMouseTracking(true);
                 setCursor(Qt::PointingHandCursor);
             }
 
+            // One dot per step of the part being shown.
+            void setCount(int count) {
+                count_ = count;
+                setFixedSize(count_ * (DOT + GAP) - GAP + (PILL - DOT), 18);
+                update();
+            }
             void setCurrent(int index) { current_ = index; update(); }
             std::function<void(int)> on_pick;
 
@@ -480,6 +529,21 @@ namespace ui::gurobi {
             for (int k = 0; k < static_cast<int>(content.steps[s].shots.size()); ++k)
                 slides.push_back({ s, k });
 
+        // A guide with an account part is two guides in one, each numbered from 1:
+        // the account steps, entered only from the warning, and the guide's own,
+        // where it opens. Anterior stays within a part; Siguiente goes on from the
+        // account steps into the guide's own.
+        const int account_steps = content.account_steps;
+        const int step_count = static_cast<int>(content.steps.size());
+        auto onAccount = [&](int step) { return step < account_steps; };
+        auto partFirst = [&](int step) { return onAccount(step) ? 0 : account_steps; };
+        auto partSize = [&](int step) { return onAccount(step) ? account_steps : step_count - account_steps; };
+        auto firstSlideOf = [&](int step) {
+            for (int i = 0; i < static_cast<int>(slides.size()); ++i)
+                if (slides[i].step == step) return i;
+            return 0;
+        };
+
         StyledDialog dlg(StyledDialog::Badge::Info, content.title, parent);
         dlg.setEmblem(new GuideBadge(guide, nullptr));
 
@@ -505,6 +569,18 @@ namespace ui::gurobi {
         col->setContentsMargins(0, 0, 0, 0);
         col->setSpacing(12);
         col->addWidget(makeRequirementBanner(body));
+        QLabel* account_warning = nullptr;
+        if (account_steps > 0) {
+            col->addWidget(makeWarningBanner(body, accountWarning(false), &account_warning));
+            account_warning->setOpenExternalLinks(false);
+            account_warning->setTextInteractionFlags(Qt::LinksAccessibleByMouse);
+            // The same room for both texts, so nothing below it jumps.
+            QFont f = account_warning->font();
+            f.setPointSizeF(10);
+            f.setBold(true);
+            account_warning->setFixedHeight(tallestText(
+                { accountWarning(false), accountWarning(true) }, shot_w - 62, f));
+        }
         col->addSpacing(4);
 
         auto* step_row = new QHBoxLayout;
@@ -538,7 +614,7 @@ namespace ui::gurobi {
         caption->setFixedHeight(caption->fontMetrics().height() + 4);
         col->addWidget(caption);
 
-        auto* dots = new StepDots(static_cast<int>(content.steps.size()), body);
+        auto* dots = new StepDots(partSize(account_steps), body);
         col->addWidget(dots, 0, Qt::AlignHCenter);
         dlg.setBody(body);
 
@@ -561,17 +637,23 @@ namespace ui::gurobi {
             const int shots = static_cast<int>(step.shots.size());
             const Shot& s = step.shots[slide.shot];
 
-            number->setNumber(slide.step + 1);
+            const int first = partFirst(slide.step), size = partSize(slide.step);
+            number->setNumber(slide.step - first + 1);
             text->setText(step.text);
-            shot->setImage(QStringLiteral(":/gurobi/%1/%2.png").arg(content.folder)
+            shot->setImage(QStringLiteral(":/gurobi/%1/%2.png").arg(s.folder.isEmpty() ? content.folder : s.folder)
                 .arg(s.image, 2, 10, QLatin1Char('0')));
             caption->setText(shots > 1
                 ? QStringLiteral("<b>%1 / %2</b>&nbsp;&nbsp;%3").arg(slide.shot + 1).arg(shots).arg(s.caption.toHtmlEscaped())
                 : QString());
-            dots->setCurrent(slide.step);
-            dlg.setMessage(Tr::tr("Paso %1 de %2").arg(slide.step + 1).arg(content.steps.size()));
+            dots->setCount(size);
+            dots->setCurrent(slide.step - first);
+            dlg.setMessage(onAccount(slide.step)
+                ? Tr::tr("Crear la cuenta · Paso %1 de %2").arg(slide.step - first + 1).arg(size)
+                : Tr::tr("Paso %1 de %2").arg(slide.step - first + 1).arg(size));
+            if (account_warning) account_warning->setText(
+                QStringLiteral("<b>%1</b>").arg(accountWarning(onAccount(slide.step))));
 
-            prev->setEnabled(index > 0);
+            prev->setEnabled(index > firstSlideOf(first));
             next->setText(index + 1 < static_cast<int>(slides.size())
                 ? Tr::tr("Siguiente  ›") : Tr::tr("Terminar"));
         };
@@ -580,21 +662,25 @@ namespace ui::gurobi {
             else dlg.accept();
         };
 
-        QObject::connect(prev, &QPushButton::clicked, &dlg, [&] { go(current - 1); });
-        QObject::connect(next, &QPushButton::clicked, &dlg, forward);
-        dots->on_pick = [&](int step) {
-            for (int i = 0; i < static_cast<int>(slides.size()); ++i)
-                if (slides[i].step == step) { go(i); return; }
+        auto back = [&] {
+            if (current > firstSlideOf(partFirst(slides[current].step))) go(current - 1);
         };
+        QObject::connect(prev, &QPushButton::clicked, &dlg, back);
+        QObject::connect(next, &QPushButton::clicked, &dlg, forward);
+        dots->on_pick = [&](int step) { go(firstSlideOf(partFirst(slides[current].step) + step)); };
+        if (account_warning)
+            QObject::connect(account_warning, &QLabel::linkActivated, &dlg, [&](const QString& link) {
+                go(firstSlideOf(link == QStringLiteral("#account") ? 0 : account_steps));
+            });
         shot->on_click = [&] {
             showPictureFullScreen(shot->source(), &dlg);
         };
         auto* right = new QShortcut(QKeySequence(Qt::Key_Right), &dlg);
         QObject::connect(right, &QShortcut::activated, &dlg, [&] { go(current + 1); });
         auto* left = new QShortcut(QKeySequence(Qt::Key_Left), &dlg);
-        QObject::connect(left, &QShortcut::activated, &dlg, [&] { go(current - 1); });
+        QObject::connect(left, &QShortcut::activated, &dlg, back);
 
-        go(0);
+        go(firstSlideOf(account_steps)); // the guide's own first step
         dlg.exec();
     }
 
