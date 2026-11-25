@@ -3,6 +3,7 @@
 #include "Node.h"
 #include "Hyperedge.h"
 
+#include <algorithm>
 #include <climits>
 #include <map>
 #include <set>
@@ -610,11 +611,63 @@ namespace hypergraph_logic {
 			}
 		};
 
-		// All hyperedges owned by this graph.
+		// Orders nodes and hyperedges by creation (see Node::creationOrder), never by
+		// address: for every ordered container keyed by them.
+		struct ByCreation {
+			bool operator()(const Node* a, const Node* b) const { return a->creationOrder() < b->creationOrder(); }
+			bool operator()(const NodePtr& a, const NodePtr& b) const { return a->creationOrder() < b->creationOrder(); }
+			bool operator()(const Hyperedge* a, const Hyperedge* b) const { return a->creationOrder() < b->creationOrder(); }
+			bool operator()(const HyperedgePtr& a, const HyperedgePtr& b) const { return a->creationOrder() < b->creationOrder(); }
+		};
+		using HyperedgeMap = std::map<HyperedgePtr, std::vector<HyperedgePtr>, ByCreation>;
+
+		// The elements of an unordered set of nodes or hyperedges, or the keys of an
+		// unordered map keyed by them, in creation order: how such a container is walked
+		// wherever the order of the walk can change the result. (Lookups need no order.)
+		template <class Set>
+		static std::vector<typename Set::value_type> inCreationOrder(const Set& set) {
+			std::vector<typename Set::value_type> out(set.begin(), set.end());
+			std::sort(out.begin(), out.end(), ByCreation{});
+			return out;
+		}
+		template <class Map>
+		static std::vector<typename Map::key_type> keysInCreationOrder(const Map& map) {
+			std::vector<typename Map::key_type> out;
+			out.reserve(map.size());
+			for (const auto& entry : map) out.push_back(entry.first);
+			std::sort(out.begin(), out.end(), ByCreation{});
+			return out;
+		}
+
+		// All hyperedges owned by this graph, in creation order.
 		// The key is the original (non-segment) hyperedge; the value is the list of segment
 		// hyperedges created when the original edge spans more than one layer.
 		// A short edge has an empty segment list.
-		std::unordered_map<HyperedgePtr, std::vector<HyperedgePtr>, HyperedgePtrHash> all_hyperedges_;
+		HyperedgeMap all_hyperedges_;
+
+		// ── Creation order ────────────────────────────────────────────────────────
+		//
+		// Every node and hyperedge gets the next number when it is registered (stamp:
+		// put in all_nodes_ or all_hyperedges_), before it goes into any container
+		// ordered by it. Copies keep the numbers and the counter; a graph loaded from a
+		// file numbers its objects in file order. Only the relative order matters, so
+		// when the counter gets past kCompactCreationAt, stamp first renumbers the
+		// registered objects 0, 1, 2... in the same order (compactCreationOrder): the
+		// counter can never run out.
+		std::uint64_t next_creation_ = 0;
+		static constexpr std::uint64_t kCompactCreationAt = std::uint64_t{ 1 } << 62;
+		void stamp(Node& node) {
+			if (next_creation_ >= kCompactCreationAt) compactCreationOrder();
+			node.creation_order_ = next_creation_++;
+		}
+		void stamp(Hyperedge& edge) {
+			if (next_creation_ >= kCompactCreationAt) compactCreationOrder();
+			edge.creation_order_ = next_creation_++;
+		}
+		void compactCreationOrder();
+		// Renumbers every node and hyperedge of 'other' with this graph's counter, in
+		// their own creation order, before they are taken into this graph (mergeFrom).
+		void adoptCreationOrderOf(Hypergraph& other);
 
 		// Every equivalence chain (see EquivalenceChain).
 		std::vector<EquivalenceChain> equivalences_;

@@ -7,6 +7,7 @@ add_executable(hypergraph_logic_tests
     test_hyperedge.cpp
     test_connection_management.cpp
     test_hypergraph_internals.cpp 
+    test_reproducibility.cpp
     test_minimize_crossings.cpp 
     test_minimize_crossings_hypergraph.cpp 
     test_horizontal_coordinates.cpp

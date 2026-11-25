@@ -114,6 +114,7 @@ namespace hypergraph_logic {
 		copy.layout_settings_ = layout_settings_;
 		copy.box_sizes_ = box_sizes_;
 		copy.box_defaults_ = box_defaults_;
+		copy.next_creation_ = next_creation_; // the copy keeps the creation order
 
 		// 1. Build a mapping from old Node* -> new NodePtr (fresh allocation).
 		std::unordered_map<Node*, NodePtr> node_map;
@@ -123,6 +124,7 @@ namespace hypergraph_logic {
 				: std::make_shared<Node>(n->getAttributes());
 			new_node->setLayer(n->getLayer());
 			new_node->setDesiredLayer(n->getDesiredLayer());
+			new_node->creation_order_ = n->creation_order_;
 			node_map[n.get()] = new_node;
 			copy.all_nodes_.push_back(new_node);
 		}
@@ -150,6 +152,7 @@ namespace hypergraph_logic {
 				new_targets.push_back(node_map.at(t.get()));
 
 			auto new_orig = std::make_shared<Hyperedge>(new_sources, new_targets);
+			new_orig->creation_order_ = orig->creation_order_; // before it keys all_hyperedges_
 			new_orig->setLayer(orig->getLayer());
 			std::vector<NodePtr> uncertain_sources, uncertain_targets;
 			for (const auto& s : orig->getSources())
@@ -172,6 +175,7 @@ namespace hypergraph_logic {
 				auto new_seg = std::make_shared<Hyperedge>(
 					WeakHyperedgePtr(new_orig), seg_sources, seg_targets);
 				new_seg->setLayer(seg->getLayer());
+				new_seg->creation_order_ = seg->creation_order_;
 				edge_map[seg.get()] = new_seg;
 				copy.all_hyperedges_[new_orig].push_back(new_seg);
 			}
@@ -217,6 +221,7 @@ namespace hypergraph_logic {
 	}
 
 	void GraphicalHypergraph::mergeFrom(GraphicalHypergraph&& other, bool left) {
+		adoptCreationOrderOf(other); // before its hyperedges key all_hyperedges_
 		for (const auto& node : other.all_nodes_)
 			all_nodes_.push_back(node);
 		for (auto& chain : other.equivalences_)
@@ -253,6 +258,7 @@ namespace hypergraph_logic {
 	void GraphicalHypergraph::mergeFrom(GraphicalHypergraph&& other,
 		const std::function<size_t(int layer)>& insert_at)
 	{
+		adoptCreationOrderOf(other); // before its hyperedges key all_hyperedges_
 		for (const auto& node : other.all_nodes_)
 			all_nodes_.push_back(node);
 		for (auto& chain : other.equivalences_)
@@ -492,6 +498,7 @@ namespace hypergraph_logic {
 			n->setLayer(layer);
 			n->setDesiredLayer(desired_layer);
 			node_by_id[id] = n;
+			g.stamp(*n);
 			g.all_nodes_.push_back(n);
 		}
 
@@ -526,6 +533,7 @@ namespace hypergraph_logic {
 
 			int id = entry.at("id").get<int>();
 			edge_by_id[id] = e;
+			g.stamp(*e); // before it keys all_hyperedges_
 			g.all_hyperedges_[e] = {};  // register with empty segment list
 		}
 
@@ -547,6 +555,7 @@ namespace hypergraph_logic {
 
 			int id = entry.at("id").get<int>();
 			edge_by_id[id] = seg;
+			g.stamp(*seg);
 			g.all_hyperedges_[orig].push_back(seg);
 		}
 

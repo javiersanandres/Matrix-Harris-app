@@ -254,8 +254,8 @@ namespace hypergraph_logic {
 			std::erase_if(data.outgoing_edges, [&](const HyperedgePtr& e) { return doomed_edges.count(e.get()) > 0; });
 		}
 		// Every chain it touches is normally wholly in it; any other member stays in its chain.
-		std::vector<NodePtr> former_equivalents;
-		for (Node* n : doomed) {
+		std::vector<NodePtr> former_equivalents; // relocated in this order: creation order
+		for (Node* n : inCreationOrder(doomed)) {
 			if (chainIndexOf(n) < 0) continue;
 			for (const auto& m : leaveEquivalence(n->shared_from_this()))
 				if (!doomed.count(m.get()) && std::find(former_equivalents.begin(), former_equivalents.end(), m) == former_equivalents.end())

@@ -406,9 +406,21 @@ namespace hypergraph_logic {
 		//
 		void replaceChild(const NodePtr& oldChild, const std::vector<NodePtr>& newChildren);
 
+		// ── creationOrder ─────────────────────────────────────────────────────────
+		//
+		// Where this node stands in the order its graph created its nodes and
+		// hyperedges (one counter for both). Whatever the graph walks in "no
+		// particular order" it walks in this one, never by address, so the same
+		// edits always give the same drawing. Only the relative order means
+		// anything: the graph may renumber (see Hypergraph::compactCreationOrder).
+		//
+		std::uint64_t creationOrder() const noexcept { return creation_order_; }
+
 	private:
 		/// Set the layer this node belongs to (called by Hypergraph only)
 		void setLayer(int layer) noexcept;
+
+		std::uint64_t creation_order_ = 0; // set by the graph that owns the node
 
 		/// Set (or clear, with -1) the user-requested layer override (called by Hypergraph only)
 		void setDesiredLayer(int desired_layer) noexcept;

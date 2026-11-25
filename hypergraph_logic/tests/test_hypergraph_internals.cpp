@@ -145,7 +145,7 @@ namespace hypergraph_logic::hypergraph_tests::internals {
 
         // Raw access for assertions
         std::vector<NodePtr>& rawNodes() { return all_nodes_; }
-        std::unordered_map<HyperedgePtr, std::vector<HyperedgePtr>, HyperedgePtrHash>& rawEdges() { return all_hyperedges_; }
+        HyperedgeMap& rawEdges() { return all_hyperedges_; }
         std::map<int, LayerData>& rawLayers() { return layers_; }
     };
 

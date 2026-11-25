@@ -23,7 +23,7 @@ namespace hypergraph_logic::hypergraph_tests::connection_management {
     class TestableHypergraph : public Hypergraph {
     public:
         using Hypergraph::Hypergraph;
-        std::unordered_map<HyperedgePtr, std::vector<HyperedgePtr>, HyperedgePtrHash>& rawEdges() {
+        HyperedgeMap& rawEdges() {
             return all_hyperedges_;
         }
         int pub_edgeIsShort(const HyperedgePtr& e) { return edgeIsShort(e); }

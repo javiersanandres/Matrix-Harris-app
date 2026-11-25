@@ -20,6 +20,40 @@ namespace hypergraph_logic {
 	Hypergraph::Hypergraph(const std::string& name) : name_(name) {};
 
 	// ============================================================================
+	// Creation order
+	// ============================================================================
+	void Hypergraph::compactCreationOrder() {
+		// Every registered node and hyperedge, in the order they were made, numbered
+		// again from 0. The order is kept, so all_hyperedges_ stays sorted.
+		struct Entry { std::uint64_t order; Node* node; Hyperedge* edge; };
+		std::vector<Entry> live;
+		for (const auto& n : all_nodes_) live.push_back({ n->creation_order_, n.get(), nullptr });
+		for (const auto& [orig, segments] : all_hyperedges_) {
+			live.push_back({ orig->creation_order_, nullptr, orig.get() });
+			for (const auto& seg : segments) live.push_back({ seg->creation_order_, nullptr, seg.get() });
+		}
+		std::sort(live.begin(), live.end(), [](const Entry& a, const Entry& b) { return a.order < b.order; });
+		std::uint64_t next = 0;
+		for (const Entry& e : live) (e.node ? e.node->creation_order_ : e.edge->creation_order_) = next++;
+		next_creation_ = next;
+	}
+
+	void Hypergraph::adoptCreationOrderOf(Hypergraph& other) {
+		// Renumbered in increasing order, so other's own map stays sorted meanwhile.
+		struct Entry { std::uint64_t order; Node* node; Hyperedge* edge; };
+		std::vector<Entry> live;
+		for (const auto& n : other.all_nodes_) live.push_back({ n->creation_order_, n.get(), nullptr });
+		for (const auto& [orig, segments] : other.all_hyperedges_) {
+			live.push_back({ orig->creation_order_, nullptr, orig.get() });
+			for (const auto& seg : segments) live.push_back({ seg->creation_order_, nullptr, seg.get() });
+		}
+		std::sort(live.begin(), live.end(), [](const Entry& a, const Entry& b) { return a.order < b.order; });
+		// Any compaction first, so it cannot run halfway and reuse numbers given here.
+		if (next_creation_ + live.size() >= kCompactCreationAt) compactCreationOrder();
+		for (const Entry& e : live) (e.node ? e.node->creation_order_ : e.edge->creation_order_) = next_creation_++;
+	}
+
+	// ============================================================================
 	// Node management
 	// ============================================================================
 	void Hypergraph::addNodeToLayer(int layer, int position, const NodePtr& node, LayerSpan* out_new_layers) {
@@ -82,6 +116,7 @@ namespace hypergraph_logic {
 	// ============================================================================
 	HyperedgePtr Hypergraph::createHyperedge(const std::vector<NodePtr>& sources, const std::vector<NodePtr>& targets, int layer, std::set<int>* out_altered_layers) {
 		auto edge = std::make_shared<Hyperedge>(sources, targets);
+		stamp(*edge); // before it keys all_hyperedges_
 		all_hyperedges_[edge] = {};
 
 		if (layer >= 0) {
@@ -105,6 +140,7 @@ namespace hypergraph_logic {
 
 	HyperedgePtr Hypergraph::createHyperedge(const WeakHyperedgePtr& origin, const std::vector<NodePtr>& sources, const std::vector<NodePtr>& targets, int layer, std::set<int>* out_altered_layers) {
 		auto edge = std::make_shared<Hyperedge>(origin, sources, targets);
+		stamp(*edge);
 		if (auto orig = origin.lock()) {
 			all_hyperedges_[orig].push_back(edge);
 		}
@@ -321,6 +357,7 @@ namespace hypergraph_logic {
 		}
 
 		NodePtr node = std::make_shared<Node>(attributes);
+		stamp(*node);
 		all_nodes_.push_back(node);
 
 		if (layer == -1 && !layers_.empty()) {
@@ -371,6 +408,7 @@ namespace hypergraph_logic {
 			throw std::invalid_argument(text(LogicText::tr("La caja hija no puede ser nula al crear una caja padre.")));
 		}
 		NodePtr node = std::make_shared<Node>(attributes);
+		stamp(*node);
 		all_nodes_.push_back(node);
 		addNodeToLayer(std::max(child->getLayer()-1, 0), -1, node);
 		HyperedgePtr edge = createHyperedge({ node }, { child }, -1); // layer -1: not placed yet, nothing to report here.
@@ -395,6 +433,7 @@ namespace hypergraph_logic {
 	NodePtr Hypergraph::createNodeInEdge(const NodeAttributes& attributes, const HyperedgePtr& edge, std::set<int>* out_altered_layers) {
 		if (!edge) return nullptr;
 		NodePtr node = std::make_shared<Node>(attributes);
+		stamp(*node);
 		all_nodes_.push_back(node);
 
 		// Snapshot sources and targets before modifying.
@@ -451,6 +490,7 @@ namespace hypergraph_logic {
 	NodePtr Hypergraph::createNodeNextTo(const NodeAttributes& attributes, const NodePtr& node, bool left) {
 		if (!node) return nullptr;
 		NodePtr new_node = std::make_shared<Node>(attributes);
+		stamp(*new_node);
 		all_nodes_.push_back(new_node);
 
 		int layer = node->getLayer();
@@ -489,6 +529,7 @@ namespace hypergraph_logic {
 		}
 
 		NodePtr node = std::make_shared<Node>(attributes);
+		stamp(*node);
 		all_nodes_.push_back(node);
 
 		int layer_before = edge->getLayer();
@@ -517,6 +558,7 @@ namespace hypergraph_logic {
 	NodePtr Hypergraph::createTarget(const NodeAttributes& attributes, int layer_position, const HyperedgePtr& edge, std::set<int>* out_altered_layers) {
 		if (!edge) return nullptr;
 		NodePtr node = std::make_shared<Node>(attributes);
+		stamp(*node);
 		all_nodes_.push_back(node);
 
 		int layer_before = edge->getLayer();
@@ -755,7 +797,7 @@ namespace hypergraph_logic {
 			}
 
 			// Now, reinstate the connections from the source to the affected targets since they were removed in the previous step.
-			for (const auto& t : already_linked_targets) {
+			for (Node* t : inCreationOrder(already_linked_targets)) {
 				source->addChild(t->shared_from_this());
 				t->addParent(source);
 			}
@@ -909,7 +951,7 @@ namespace hypergraph_logic {
 				removeTargetsFromHyperedge(hyperedge, { target.get() }, false, out_altered_layers);
 			}
 			// Now, reinstate the connections from the target parents to the target since they were removed in the previous step.
-			for (const auto& s : already_linked_sources) {
+			for (Node* s : inCreationOrder(already_linked_sources)) {
 				s->addChild(target);
 				target->addParent(s->shared_from_this());
 			}
@@ -1002,7 +1044,7 @@ namespace hypergraph_logic {
 		const std::vector<NodePtr> former_equivalents = leaveEquivalence(node);
 
 		// Snapshot the hyperedges before modifying them.
-		std::unordered_map<HyperedgePtr, std::vector<HyperedgePtr>, HyperedgePtrHash> snapshot = all_hyperedges_;
+		HyperedgeMap snapshot = all_hyperedges_;
 
 		if (children.empty()) {
 			// If it has no children, just remove all connections in which this node 
@@ -1081,7 +1123,7 @@ namespace hypergraph_logic {
 		}
 
 		// Snapshot before modifying
-		std::unordered_map<HyperedgePtr, std::vector<HyperedgePtr>, HyperedgePtrHash> snapshot = all_hyperedges_;
+		HyperedgeMap snapshot = all_hyperedges_;
 
 		for (const auto& [edge, _] : snapshot) {
 			if (edge->containsSource(parent) && edge->containsTarget(child)) {
@@ -1269,8 +1311,8 @@ namespace hypergraph_logic {
 			}
 		}
 
-		// Remove targets from the original edge.
-		for (Node* t : targets_to_remove) {
+		// Remove targets from the original edge (and relocate them later in creation order).
+		for (Node* t : inCreationOrder(targets_to_remove)) {
 			original_edge->removeTarget(t->shared_from_this());
 			targets_to_relocate.push_back(t->shared_from_this());
 		}
@@ -1533,7 +1575,7 @@ namespace hypergraph_logic {
 		// that they have the same sources and targets after the fusion, so we need to remove 
 		// those redundancies.
 		std::map<std::pair<std::set<Node*>, std::set<Node*>>, HyperedgePtr> seen;
-		std::unordered_set<Hyperedge*> to_dissolve;
+		std::vector<Hyperedge*> to_dissolve; // in creation order (modified_edges is)
 
 		for (const auto& edge : modified_edges) {
 			auto sources = edge->getSources();
@@ -1549,7 +1591,7 @@ namespace hypergraph_logic {
 			}
 			else {
 				// we have a duplicate, dissolve it.
-				to_dissolve.insert(edge.get());
+				to_dissolve.push_back(edge.get());
 			}
 		}
 
@@ -1879,6 +1921,7 @@ namespace hypergraph_logic {
 				}
 				else {
 					carry_dummy = std::make_shared<Node>();
+					stamp(*carry_dummy);
 					all_nodes_.push_back(carry_dummy);
 					addNodeToLayer(L + 1, -1, carry_dummy, out_new_layers);
 				}
@@ -2018,31 +2061,36 @@ namespace hypergraph_logic {
 		if (!any_block) return false;
 		bool changed = false;
 
-		std::unordered_map<HyperedgePtr, std::vector<HyperedgePtr>, HyperedgePtrHash> snapshot = all_hyperedges_;
+		HyperedgeMap snapshot = all_hyperedges_;
 		for (const auto& [edge, _] : snapshot) {
 			if (edge_to_skip && edge == edge_to_skip) continue; // Don't destroy the connection we're currently adding.
 
 			// For each source of the edge, the targets it must lose (union over every block it is in).
 			// Sources losing exactly the same targets are grouped so each group costs one operation.
-			std::map<std::set<Node*>, std::unordered_set<Node*>> sources_by_lost_targets;
+			// Groups are keyed, and so handled, by the creation order of the targets they lose.
+			struct Group { std::unordered_set<Node*> lost, sources; };
+			std::map<std::vector<std::uint64_t>, Group> sources_by_lost_targets;
 			const auto targets = edge->getTargets();
 			for (const auto& s : edge->getSources()) {
-				std::set<Node*> lost;
+				std::set<Node*, ByCreation> lost;
 				for (const auto& b : blocks) {
 					if (!b.sources->count(s.get())) continue;
 					for (const auto& t : targets)
 						if (b.targets->count(t.get())) lost.insert(t.get());
 				}
-				if (!lost.empty()) sources_by_lost_targets[lost].insert(s.get());
+				if (lost.empty()) continue;
+				std::vector<std::uint64_t> key;
+				for (Node* t : lost) key.push_back(t->creationOrder());
+				Group& group = sources_by_lost_targets[key];
+				group.lost.insert(lost.begin(), lost.end());
+				group.sources.insert(s.get());
 			}
 
 			if (sources_by_lost_targets.empty()) continue;
 			changed = true;
 
-			for (const auto& [lost, group] : sources_by_lost_targets) {
-				const std::unordered_set<Node*> lost_set(lost.begin(), lost.end());
-				removePairsFromEdge(edge, group, lost_set, out_new_layers, out_altered_layers);
-			}
+			for (const auto& [key, group] : sources_by_lost_targets)
+				removePairsFromEdge(edge, group.sources, group.lost, out_new_layers, out_altered_layers);
 		}
 		return changed;
 	}
@@ -2068,6 +2116,7 @@ namespace hypergraph_logic {
 		std::vector<NodePtr> sources_vec;
 		sources_vec.reserve(sources.size());
 		for (Node* n : sources) sources_vec.push_back(n->shared_from_this());
+		std::sort(sources_vec.begin(), sources_vec.end(), ByCreation{});
 
 		const auto& new_edge = createHyperedge(sources_vec, remaining_targets, -1);
 		inheritLineStyle(new_edge, edge);
@@ -2156,7 +2205,7 @@ namespace hypergraph_logic {
 
 						// The shared connections still exist through the other hyperedge, but removing
 						// them from the yielding one also dropped the nodes' links: put them back.
-						for (Node* n : shared) {
+						for (Node* n : inCreationOrder(shared)) {
 							const NodePtr other = n->shared_from_this();
 							if (as_source) { node->addChild(other); other->addParent(node); }
 							else           { other->addChild(node); node->addParent(other); }
@@ -2256,7 +2305,7 @@ namespace hypergraph_logic {
 
 		// Every original edge with a relocated node as target may now be short or long differently
 		// than before, so we re-settle each one (resettleEdge dissolves stale segments as needed).
-		for (Hyperedge* edge : incoming_set) {
+		for (Hyperedge* edge : inCreationOrder(incoming_set)) {
 			resettleEdge(edge->shared_from_this(), out_new_layers, out_altered_layers);
 		}
 
@@ -2273,7 +2322,7 @@ namespace hypergraph_logic {
 		for (bool grew = !equivalences_.empty(); grew;) {
 			grew = false;
 			std::vector<NodePtr> joining;
-			for (Node* n : affected_nodes)
+			for (Node* n : inCreationOrder(affected_nodes))
 				for (const auto& m : equivalentNodes(n->shared_from_this()))
 					if (!affected_nodes.count(m.get()) && !relocated_nodes.count(m.get()))
 						joining.push_back(m);
@@ -2299,16 +2348,16 @@ namespace hypergraph_logic {
 			affected_by_layer[n->getLayer()].insert(n);
 
 		for (auto& [layer, nodes] : affected_by_layer) {
-			for (auto it = nodes.begin(); it != nodes.end();) {
-				NodePtr node_ptr = (*it)->shared_from_this();
+			// In creation order: each one is inserted where the ones before it decide.
+			for (Node* n : inCreationOrder(nodes)) {
+				NodePtr node_ptr = n->shared_from_this();
 				int new_depth = resolveTargetLayer(node_ptr);
 
 				if (new_depth == layer) {
-					it = nodes.erase(it);
+					nodes.erase(n);
 				}
 				else {
 					addNodeToLayer(new_depth, choosePositionForRelocatedNode(new_depth, node_ptr), node_ptr, out_new_layers);
-					++it;
 				}
 			}
 			removeNodeFromLayer(layer, nodes);
@@ -2328,7 +2377,7 @@ namespace hypergraph_logic {
 			if (touches) affected_edges.insert(edge.get());
 		}
 
-		for (Hyperedge* edge : affected_edges) {
+		for (Hyperedge* edge : inCreationOrder(affected_edges)) {
 			resettleEdge(edge->shared_from_this(), out_new_layers, out_altered_layers);
 		}
 

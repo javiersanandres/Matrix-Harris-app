@@ -236,7 +236,12 @@ namespace hypergraph_logic {
 		//
 		void replaceTarget(const NodePtr& oldNode, const std::vector<NodePtr>& newNodes);
 
+		// Where this hyperedge stands in its graph's creation order (see
+		// Node::creationOrder: nodes and hyperedges share one counter).
+		std::uint64_t creationOrder() const noexcept { return creation_order_; }
+
 	private:
+		std::uint64_t creation_order_ = 0; // set by the graph that owns the hyperedge
 		bool is_segment_;
 		WeakHyperedgePtr origin_;
 		int layer_;  // Layer this hyperedge originates from (set by Hypergraph)

@@ -35,7 +35,7 @@ namespace hypergraph_logic {
             }
 
             const std::vector<NodePtr>& rawNodes() const { return all_nodes_; }
-            const std::unordered_map<HyperedgePtr, std::vector<HyperedgePtr>, HyperedgePtrHash>&
+            const HyperedgeMap&
                 rawEdges() const { return all_hyperedges_; }
             const std::map<int, LayerData>& rawLayers() const { return layers_; }
 
