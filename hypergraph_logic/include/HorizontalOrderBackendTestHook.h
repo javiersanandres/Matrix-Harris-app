@@ -42,4 +42,22 @@ namespace horizontal_overlapping_internal {
 	// Gurobi column when Gurobi just isn't available here.
 	bool isGurobiUsableForHorizontalOrderTesting();
 
+	// ── One model per layer, or one for all of them ──────────────────────────
+	//
+	// How GraphicalHypergraph::orderHyperedges(const std::set<int>&) -- the
+	// one computeLayout calls -- solves its layers: kPerLayer solves one model
+	// per layer, one after another; kSingleModel stacks them into a single
+	// block-diagonal model and solves it once. Both reach the same optimum
+	// (the layers are independent). The default is the one measured faster on
+	// the benchmarks (horizontalOrderResults.cpp, Part 3), which keeps both so
+	// they can be measured again. Unlike the backend override above, this
+	// stays set until changed.
+	enum class HorizontalOrderScope {
+		kPerLayer,
+		kSingleModel,
+	};
+
+	void setHorizontalOrderScopeForTesting(HorizontalOrderScope scope);
+	HorizontalOrderScope horizontalOrderScope();
+
 } // namespace horizontal_overlapping_internal

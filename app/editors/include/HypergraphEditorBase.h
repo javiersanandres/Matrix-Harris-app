@@ -356,13 +356,13 @@ namespace app_logic {
 
 			node->setAttributes(attributes);
 			try {
-				graph.computeLayout(mip_layers);
+				graph.computeLayout(mip_layers, SolveBudget::quick());
 			}
 			catch (...) {
 				// Leave the graph as it was: the old attributes, bars and drawing.
 				node->setAttributes(old_attributes);
 				for (const auto& [l, order] : old_orders) graph.setHyperedgeOrder(l, order);
-				graph.computeLayout({});
+				graph.computeLayout({}, SolveBudget::quick());
 				throw;
 			}
 
@@ -384,7 +384,7 @@ namespace app_logic {
 						for (size_t i = 0; i < now.size(); ++i) before.at(from.at(i)) = now[i];
 						g.setHyperedgeOrder(l, before);
 					}
-					g.computeLayout({});
+					g.computeLayout({}, SolveBudget::quick());
 				},
 				[at, attributes, moved_from](GraphicalHypergraph& g) {
 					resolve(g, at)->setAttributes(attributes);
@@ -394,7 +394,7 @@ namespace app_logic {
 						for (int i : from) after.push_back(now.at(i));
 						g.setHyperedgeOrder(l, after);
 					}
-					g.computeLayout({});
+					g.computeLayout({}, SolveBudget::quick());
 				} };
 		}
 
@@ -460,7 +460,7 @@ namespace app_logic {
 			try {
 				std::set<int> mip_layers;
 				HyperedgePtr result = derived().graph().addConnection(parent, child, &mip_layers);
-				derived().graph().computeLayout(mip_layers);
+				derived().graph().computeLayout(mip_layers, SolveBudget::quick());
 				commitSnapshot(std::move(saved));
 				return result;
 			}
@@ -484,7 +484,7 @@ namespace app_logic {
 				else {
 					derived().graph().addSourceToEdge(edge, source, &mip_layers);
 				}
-				derived().graph().computeLayout(mip_layers);
+				derived().graph().computeLayout(mip_layers, SolveBudget::quick());
 			}
 			catch (...) {
 				throw;
@@ -507,7 +507,7 @@ namespace app_logic {
 				else {
 					derived().graph().addTargetToEdge(edge, target, &mip_layers);
 				}
-				derived().graph().computeLayout(mip_layers);
+				derived().graph().computeLayout(mip_layers, SolveBudget::quick());
 			}
 			catch (...) {
 				throw;
@@ -524,7 +524,7 @@ namespace app_logic {
 			try {
 				std::set<int> mip_layers;
 				derived().graph().removeNode(node, &mip_layers);
-				derived().graph().computeLayout(mip_layers);
+				derived().graph().computeLayout(mip_layers, SolveBudget::quick());
 			}
 			catch (...) {
 				throw;
@@ -541,7 +541,7 @@ namespace app_logic {
 			try {
 				std::set<int> mip_layers;
 				derived().graph().removeConnection(parent, child, &mip_layers);
-				derived().graph().computeLayout(mip_layers);
+				derived().graph().computeLayout(mip_layers, SolveBudget::quick());
 			}
 			catch (...) {
 				throw;
@@ -564,7 +564,7 @@ namespace app_logic {
 				else {
 					derived().graph().removeSourcesFromHyperedge(edge, { source.get() }, true, &mip_layers);
 				}
-				derived().graph().computeLayout(mip_layers);
+				derived().graph().computeLayout(mip_layers, SolveBudget::quick());
 			}
 			catch (...) {
 				throw;
@@ -587,7 +587,7 @@ namespace app_logic {
 				else {
 					derived().graph().removeTargetsFromHyperedge(edge, { target.get() }, true, &mip_layers);
 				}
-				derived().graph().computeLayout(mip_layers);
+				derived().graph().computeLayout(mip_layers, SolveBudget::quick());
 			}
 			catch (...) {
 				throw;
@@ -610,7 +610,7 @@ namespace app_logic {
 					targets_set.insert(t.get());
 				std::set<int> mip_layers;
 				derived().graph().removeTargetsFromHyperedge(origin, targets_set, true, &mip_layers);
-				derived().graph().computeLayout(mip_layers);
+				derived().graph().computeLayout(mip_layers, SolveBudget::quick());
 			}
 			catch (...) {
 				throw;
@@ -629,7 +629,7 @@ namespace app_logic {
 			try {
 				std::set<int> mip_layers;
 				derived().graph().fuseNodes(node1, node2, new_attributes, &mip_layers);
-				derived().graph().computeLayout(mip_layers);
+				derived().graph().computeLayout(mip_layers, SolveBudget::quick());
 			}
 			catch (...) {
 				throw;
@@ -652,7 +652,8 @@ namespace app_logic {
 			auto saved = derived().takeSnapshot();
 			std::set<int> mip_layers;
 			derived().graph().addEquivalence(a, b, continuous, &mip_layers);
-			derived().graph().computeLayout(mip_layers);
+			// Merging two nodes can reshape many layers: the full budget.
+			derived().graph().computeLayout(mip_layers, SolveBudget::full());
 			commitSnapshot(std::move(saved));
 		}
 
@@ -660,7 +661,7 @@ namespace app_logic {
 			auto saved = derived().takeSnapshot();
 			std::set<int> mip_layers;
 			derived().graph().removeEquivalence(a, b, &mip_layers);
-			derived().graph().computeLayout(mip_layers);
+			derived().graph().computeLayout(mip_layers, SolveBudget::quick());
 			commitSnapshot(std::move(saved));
 		}
 
@@ -756,7 +757,8 @@ namespace app_logic {
 		// same time, and commits the snapshot only on success. In another layer, the box
 		// goes where new_x_coordinate (the drop, in the layout as it was) puts it there,
 		// the dummies the move makes counting at their guessed x (see placeAtX); in its
-		// own layer, relocateNodeInLayer decides.
+		// own layer, relocateNodeInLayer decides. Moving a box reshapes the drawing, so
+		// it keeps the full solve budget (SolveBudget::full()); other edits get quick().
 		void relocateNode(const NodePtr& node, double new_x_coordinate, double new_y_coordinate) {
 			auto saved = derived().takeSnapshot();
 			std::set<int> mip_layers;

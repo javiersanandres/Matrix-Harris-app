@@ -2,8 +2,11 @@
 #include "GraphicalHypergraph.h"
 #include "LayoutTypes.h"
 
+#include <set>
 #include <unordered_map>
 #include <vector>
+
+namespace hypergraph_logic::mip { struct Model; } // MipBackend.h
 
 namespace horizontal_overlapping_internal {
 
@@ -34,10 +37,13 @@ namespace horizontal_overlapping_internal {
     //   span(e)     —> [min x(v), max x(v)] over all sources and targets of e.
     struct HorizontalOrderSolver {
 
+        // time_limit_seconds: what solve() may take on this layer. The caller
+        // works it out from the layout's budget (see orderHyperedges); a
+        // solver only used through buildModel/applySolution ignores it.
         HorizontalOrderSolver(int layer,
-            int total_mip_layers,
             std::map<int, LayerData>& layers,
-            const std::unordered_map<Node*, NodeLayout>& node_layout);
+            const std::unordered_map<Node*, NodeLayout>& node_layout,
+            double time_limit_seconds);
 
         // ── solve ─────────────────────────────────────────────────────────────────
         //
@@ -46,9 +52,17 @@ namespace horizontal_overlapping_internal {
         // the layer keeps its order.
         void solve();
 
+        // The two halves of solve(), for solving several layers in one model
+        // (orderLayersTogether): buildModel appends this layer's columns and
+        // rows to 'model' and remembers where they went; applySolution reads
+        // them back from the solved model's column values and re-sorts
+        // outgoing_edges.
+        void buildModel(mip::Model& model);
+        void applySolution(const std::vector<double>& col_value);
+
     private:
         int layer_;
-        int total_mip_layers_;
+        double time_limit_seconds_;
         LayerData& layer_data_;
         const std::unordered_map<Node*, NodeLayout>& node_layout_;
 
@@ -63,6 +77,16 @@ namespace horizontal_overlapping_internal {
         // Both take span(e1), computed once per edge by solve().
         int acs(const Span& span_e1, const HyperedgePtr& e2) const;
         int act(const Span& span_e1, const HyperedgePtr& e2) const;
+
+        // Column of HO[i][j] (i < j) in the model buildModel last appended to.
+        std::vector<std::vector<int>> HO_idx_;
     };
+
+    // Orders the bars of every given layer with a single model: the layers'
+    // models stacked block by block, solved once (see horizontalOrder.cpp).
+    void orderLayersTogether(const std::set<int>& layer_ids,
+        std::map<int, LayerData>& layers,
+        const std::unordered_map<Node*, NodeLayout>& node_layout,
+        double total_seconds = 5.0);
 
 } // namespace horizontal_overlapping_internal

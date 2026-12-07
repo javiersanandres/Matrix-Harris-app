@@ -116,6 +116,11 @@ namespace hypergraph_logic {
 		// After this call, all layout data is known and the hypergraph can
 		// be represented graphically.
 		//
+		// The time its solvers may take is the budget given (see SolveBudget);
+		// without one, SolveBudget::full(). Editors give SolveBudget::quick()
+		// after ordinary edits.
+		//
+		void computeLayout(const std::set<int>& mip_layers, const SolveBudget& budget);
 		void computeLayout(const std::set<int>& mip_layers);
 		void computeLayout();
 
@@ -405,6 +410,8 @@ namespace hypergraph_logic {
 		std::unordered_map<int, double>        layer_layout_;
 
 		LayoutSettings layout_settings_;
+		// The solvers' time budget of the layout being computed (computeLayout).
+		SolveBudget solve_budget_ = SolveBudget::full();
 		BoxDefaults box_defaults_; // see getBoxDefaults
 		std::shared_ptr<const BoxSizes> box_sizes_ = std::make_shared<const BoxSizes>(); // layout_settings_.box_sizes
 
@@ -431,9 +438,15 @@ namespace hypergraph_logic {
 		// ── Stage 3: horizontal order of hyperedge bars ───────────────────────────
 		//
 		// Solves the MIP for the given layer to find the vertical ordering of
-		// hyperedge horizontal bars that minimises the number of crossings.
+		// hyperedge horizontal bars that minimises the number of crossings,
+		// within the layout's hyperedge_order_seconds (one second at most).
 		//
-		void orderHyperedges(int layer, int total_mip_layers = 1.0);
+		void orderHyperedges(int layer);
+
+		// The same for several layers at once: one model per layer or a single
+		// model for all of them, whichever horizontalOrderScope() says (see
+		// HorizontalOrderBackendTestHook.h). This is what computeLayout calls.
+		void orderHyperedges(const std::set<int>& layers);
 
 		// ── Stage 3.5: settle dummy chains before any port jog/conflict logic ─────
 		//
@@ -457,6 +470,12 @@ namespace hypergraph_logic {
 		// independently of the node they sit on). This pass leaves ports exactly
 		// where they are and instead moves the node's box so that its left/right
 		// margin to its own leftmost/rightmost port is equal.
+		//
+		// A box its neighbour blocks then pushes that neighbour aside, box and
+		// ports together, along with every node joined to it through aligned
+		// ports (a block, across layers) and whatever those run into in turn.
+		// No two ports of a layer gap swap sides or come closer than they are
+		// (or than 2*MIN_VERTICAL_SEP), so crossings and alignments are kept.
 		void recentreNodesUnderPorts();
 
 		// ── Stage 4.55: put single-link chains back on one vertical line ─────────
@@ -469,19 +488,49 @@ namespace hypergraph_logic {
 		// crossing as they are.
 		void straightenSingleLinkChains();
 
-		// ── Stage 4.6: centre lone roots and leaves on their single hyperedge ─────
+		// ── Stage 4.6: place terminal boxes on their hyperedge ───────────────────
 		//
-		// For every root with exactly one outgoing hyperedge (a single source
-		// port) and every leaf with exactly one incoming hyperedge (a single
-		// target port), unless that port is already aligned with one across the
-		// hyperedge, moves both the node and its port, within the room its
-		// neighbours leave and at least 2*MIN_VERTICAL_SEP away from the vertical
-		// lines its own would run into, to the first of:
-		//   1. the midpoint of that hyperedge's other endpoints;
-		//   2. the port across the hyperedge closest to that midpoint (aligned);
-		//   3. the middle of the free piece at least 4*MIN_VERTICAL_SEP long
-		//      nearest to where the node is, or of the widest one if none is.
+		// A terminal box has a single port in all (a root with one line down, a
+		// leaf with one line up); only those move, box and port together. Per
+		// hyperedge, with the ends already lined up across set aside: as many
+		// ends left above as below pair in order, and a terminal end moves under
+		// (over) its partner (the leaf first when both are terminal); otherwise
+		// the side with fewer ends stands centred on the other's (n - k even:
+		// under its k middle ends; odd: at its k middle midpoints). Within the
+		// room its neighbours leave, clear of the lines its own would run into
+		// (2*MIN_VERTICAL_SEP) and of any other port across (MIN_VERTICAL_SEP).
+		// An unreachable slot falls back to the reachable end across closest to
+		// it; with none, the box stays. See portAssignment/postprocessing.cpp.
 		void centerSingleHyperedgeTerminalNodes(std::vector<port_assignment_internal::PortAssigner*>& assigners);
+
+		// ── Stage 4.65: keep fans mirror images ──────────────────────────────────
+		//
+		// A fan is a box side whose ports each lead, through a one-to-one
+		// hyperedge, to a different node below (or above) it, with the box
+		// standing within their span (see findFan in portAssignment/postprocessing.cpp). Its
+		// lines i and k-1-i must be aligned together or not at all. Where an
+		// earlier step aligned only one of them (a dummy chain or a lone root
+		// or leaf lined up under its port), the other partner is moved under
+		// its port too or, failing that, the aligned one is moved to the
+		// mirror image of the other's position. Only a straight dummy chain
+		// or a box with that single port moves, and only where it passes no
+		// port and keeps every separation, so no crossing changes.
+		//
+		// Then every fan box with no aligned port is moved (with its ports)
+		// towards the middle of its partners, so its jogs become mirror
+		// images, as far as its neighbours and the nearby lines allow; a box
+		// that cannot move stays as it was.
+		void restoreFanSymmetry();
+
+		// ── Stage 4.7: refine the greedy drawing with an integer model ────────────
+		//
+		// Last step of assignPorts. bk_x holds every node's x as Brandes-Köpf left
+		// it, before any port step moved it. The model (portAssignmentILP.cpp,
+		// see PortAssignmentILP.h) moves ports, boxes and rigid dummy chains to
+		// remove jogs and overlaps, keeping ports even and boxes centred, close
+		// to Brandes-Köpf; its drawing is kept only when it scores better than the
+		// greedy one.
+		void refinePortsWithILP(const std::unordered_map<Node*, double>& bk_x);
 
 		// ── Stage 5: edge y-coordinates ───────────────────────────────────────────
 		//
@@ -549,8 +598,11 @@ namespace hypergraph_logic {
 
 		// ── placeUnpositionedNodes (override) ─────────────────────────────────────
 		//
-		// Goes through [first_layer, last_layer] top-down. Nodes with a valid layout
-		// (see validLayout) keep their relative order; every other node is moved:
+		// Goes through [first_layer, last_layer] top-down. Only a node just inserted into
+		// its layer (unplaced_) with no valid layout (see validLayout) is moved; every
+		// other node keeps its relative order, laid out or not, so that no segment the
+		// edit did not touch is made to cross another one (a Type 2 conflict, which
+		// Brandes-Köpf cannot take). A node that is moved:
 		//   1. If an x can be guessed for it (guessX), it is inserted before the first
 		//      node of the layer whose x (laid out or guessed) is greater.
 		//   2. Otherwise, it goes under its leftmost parent: before the first node whose

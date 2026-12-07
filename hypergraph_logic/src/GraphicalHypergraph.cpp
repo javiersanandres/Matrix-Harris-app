@@ -157,13 +157,15 @@ namespace hypergraph_logic {
 
 				for (int i = static_cast<int>(y_levels.size()) - 1; i >= 0; --i) {
 					bool conflict = false;
-					// Check for x-overlap with any bar already in this slot but respecting
-					// a MIN_VERTICAL_SEP distance, i.e., the span for s becomes:
-					//      [s.xmin - MIN_VERTICAL_SEP/2, s.xmax + MIN_VERTICAL_SEP/2]
+					// Check for x-overlap with any bar already in this slot, keeping a
+					// whole MIN_VERTICAL_SEP between the two bars' ends (the separation
+					// kept between vertical segments elsewhere), i.e., the span for s
+					// becomes:
+					//      [s.xmin - MIN_VERTICAL_SEP, s.xmax + MIN_VERTICAL_SEP]
 					// Note: [a1, a2] and [b1, b2] overlap iff a1 <= b2 and b1 <= a2.
 					for (const auto& bar : y_levels[i].bars) {
-						if ((s.xmin - MIN_VERTICAL_SEP/2.0 <= bar.xmax) && 
-							(bar.xmin <= s.xmax + MIN_VERTICAL_SEP/2.0)) {
+						if ((s.xmin - MIN_VERTICAL_SEP <= bar.xmax) &&
+							(bar.xmin <= s.xmax + MIN_VERTICAL_SEP)) {
 							conflict = true;
 							break;
 						}
@@ -206,34 +208,29 @@ namespace hypergraph_logic {
 		assignPortYCoordinates();
 	}
 
-	void GraphicalHypergraph::computeLayout(const std::set<int>& mip_layers) {
+	void GraphicalHypergraph::computeLayout(const std::set<int>& mip_layers, const SolveBudget& budget) {
 		node_layout_.clear();
 		edge_layout_.clear();
 		layer_layout_.clear();
+		solve_budget_ = budget; // read by orderHyperedges and refinePortsWithILP
 
 		shareBoxSizes(); // boxes created since the last layout too
 		assignXCoordinates();
-		for (const auto& layer : mip_layers) {
-			orderHyperedges(layer, static_cast<int>(mip_layers.size()));
-		}
+		unplaced_.clear(); // every node has a layout now
+		orderHyperedges(mip_layers);
 		assignPorts();
 		assignYCoordinates();
 		refreshUncertainPorts();
 	}
 
-	void GraphicalHypergraph::computeLayout() {
-		node_layout_.clear();
-		edge_layout_.clear();
-		layer_layout_.clear();
+	void GraphicalHypergraph::computeLayout(const std::set<int>& mip_layers) {
+		computeLayout(mip_layers, SolveBudget::full());
+	}
 
-		shareBoxSizes();
-		assignXCoordinates();
-		for (const auto& [layer_idx, _] : layers_) {
-			orderHyperedges(layer_idx, static_cast<int>(layers_.size()));
-		}
-		assignPorts();
-		assignYCoordinates();
-		refreshUncertainPorts();
+	void GraphicalHypergraph::computeLayout() {
+		std::set<int> all_layers;
+		for (const auto& [layer_idx, _] : layers_) all_layers.insert(layer_idx);
+		computeLayout(all_layers, SolveBudget::full());
 	}
 
 	void GraphicalHypergraph::setLayoutSettings(const LayoutSettings& settings) {
@@ -246,7 +243,7 @@ namespace hypergraph_logic {
 		layout_settings_ = clamped;
 		shareBoxSizes();
 		// Only distances and default sizes change: the boxes and bars keep their order.
-		if (!all_nodes_.empty()) computeLayout({});
+		if (!all_nodes_.empty()) computeLayout({}, SolveBudget::quick());
 	}
 
 	void GraphicalHypergraph::shareBoxSizes() {
@@ -643,8 +640,17 @@ namespace hypergraph_logic {
 			if (layer > last_layer) break;
 
 			auto& nodes = data.nodes;
-			if (std::all_of(nodes.begin(), nodes.end(), [&](const NodePtr& n) { return validLayout(n.get()); }))
+			// Only a node just inserted into the layer (unplaced_) and with no layout to go
+			// by is moved. Any other node, laid out or not, keeps its place in the order:
+			// re-sorting nodes the edit did not touch could make the segments between them
+			// and the layer below cross, out of reach of the sifter's group.
+			auto placed = [&](const Node* n) { return validLayout(n) || !isUnplaced(n); };
+			// Every node of the layer has now been through a placement pass.
+			auto markCovered = [&] { for (const auto& n : nodes) unplaced_.erase(n.get()); };
+			if (std::all_of(nodes.begin(), nodes.end(), [&](const NodePtr& n) { return placed(n.get()); })) {
+				markCovered();
 				continue;
+			}
 
 			// Leftmost parent position in the layer above, as it stands now (INT_MAX: root).
 			std::unordered_map<const Node*, int> upper_pos;
@@ -668,7 +674,7 @@ namespace hypergraph_logic {
 			std::vector<NodePtr> order;
 			std::vector<NodePtr> by_x, by_parent;
 			for (const auto& n : nodes) {
-				if (validLayout(n.get())) { order.push_back(n); continue; }
+				if (placed(n.get())) { order.push_back(n); continue; }
 				if (auto x = guessX(n.get(), guessed)) { guessed[n.get()] = *x; by_x.push_back(n); }
 				else by_parent.push_back(n);
 			}
@@ -708,6 +714,7 @@ namespace hypergraph_logic {
 			}
 
 			nodes = std::move(order);
+			markCovered();
 			keepEquivalencesTogether(layer); // a node placed inside a chain goes to its nearer end
 		}
 	}

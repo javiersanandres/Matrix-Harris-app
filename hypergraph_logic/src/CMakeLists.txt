@@ -121,10 +121,14 @@ FetchContent_MakeAvailable(json)
 # ============================================================================
 add_library(graphical_hypergraph)
 
+# portAssignment.cpp, the files of portAssignment/ and portAssignmentILP.cpp.
+include(${CMAKE_CURRENT_SOURCE_DIR}/portAssignment/sources.cmake)
+
 target_sources(graphical_hypergraph
     PRIVATE
         horizontalCoordinates.cpp
-        portAssignment.cpp
+        ${PORT_ASSIGNMENT_SOURCES}
+        MipBackend.cpp
         GraphicalHypergraph.cpp
         GraphicalHypergraphBlocks.cpp
         GraphicalHypergraphPersistence.cpp
@@ -161,3 +165,4 @@ add_subdirectory(implementationAnalysis/minimizeCrossings)
 add_subdirectory(implementationAnalysis/horizontalCoordinates)
 add_subdirectory(implementationAnalysis/horizontalOrder)
 add_subdirectory(implementationAnalysis/benchmarkAnalysis)
+add_subdirectory(implementationAnalysis/portAssignment)

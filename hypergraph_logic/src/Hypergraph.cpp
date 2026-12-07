@@ -75,6 +75,7 @@ namespace hypergraph_logic {
 		}
 
 		layer_data.nodes.insert(layer_data.nodes.begin() + position, node);
+		unplaced_[node.get()] = node; // for placeUnpositionedNodes
 
 		node->setLayer(layer);
 

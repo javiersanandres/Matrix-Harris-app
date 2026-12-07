@@ -19,7 +19,7 @@ namespace app_logic {
 		try {
 			std::set<int> mip_layers;
 			NodePtr result = graph_.createNode(attributes, layer, layer_position, parent, &mip_layers);
-			graph_.computeLayout(mip_layers);
+			graph_.computeLayout(mip_layers, SolveBudget::quick());
 			commitSnapshot(std::move(saved));
 			return result;
 		}
@@ -35,7 +35,7 @@ namespace app_logic {
 		try {
 			std::set<int> mip_layers;
 			NodePtr result = graph_.createParent(attributes, child, &mip_layers);
-			graph_.computeLayout(mip_layers);
+			graph_.computeLayout(mip_layers, SolveBudget::quick());
 			commitSnapshot(std::move(saved));
 			return result;
 		}
@@ -57,7 +57,7 @@ namespace app_logic {
 			else {
 				result = graph_.createNodeInEdge(attributes, edge, &mip_layers);
 			}
-			graph_.computeLayout(mip_layers);
+			graph_.computeLayout(mip_layers, SolveBudget::quick());
 			commitSnapshot(std::move(saved));
 			return result;
 		}
@@ -73,7 +73,7 @@ namespace app_logic {
 		try {
 			NodePtr result;
 			result = graph_.createNodeNextTo(attributes, node, left);
-			graph_.computeLayout({});
+			graph_.computeLayout({}, SolveBudget::quick());
 			commitSnapshot(std::move(saved));
 			return result;
 		}
@@ -95,7 +95,7 @@ namespace app_logic {
 			else {
 				result = graph_.createSource(attributes, layer_position, edge, &mip_layers);
 			}
-			graph_.computeLayout(mip_layers);
+			graph_.computeLayout(mip_layers, SolveBudget::quick());
 			commitSnapshot(std::move(saved));
 			return result;
 		}
@@ -117,7 +117,7 @@ namespace app_logic {
 			else {
 				result = graph_.createTarget(attributes, layer_position, edge, &mip_layers);
 			}
-			graph_.computeLayout(mip_layers);
+			graph_.computeLayout(mip_layers, SolveBudget::quick());
 			commitSnapshot(std::move(saved));
 			return result;
 		}

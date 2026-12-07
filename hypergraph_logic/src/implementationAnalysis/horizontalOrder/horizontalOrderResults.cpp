@@ -35,11 +35,26 @@
 //     • Record: per-backend MIP crossings, MIP time, optimal flag; BF
 //       crossings, BF time.
 //   Results → results_comparison.csv
+//
+// ── Part 3: one model per layer vs a single model ──────────────────────────
+//
+//   On the benchmarks' multi-layer instances (the CSV hypergraphs and the
+//   North DAGs of benchmarkAnalysis, see BenchmarkInstances.h):
+//     • Run assignXCoordinates(), then order the bars of every layer, once
+//       with one model per layer and once with a single model for all of
+//       them (HorizontalOrderScope), per backend, on fresh copies.
+//     • Record: time of the ordering (best of SCOPE_REPEATS runs) and total
+//       crossings left, per scope and backend.
+//   Results → results_scope.csv
+//
+// Command line: horizontalOrderResults [--scope-only]   (Part 3 alone)
 // ============================================================================
 
 #include "HorizontalOrder.h"
 #include "GraphicalHypergraph.h"
 #include "HorizontalOrderBackendTestHook.h"
+#include "GurobiRuntime.h"
+#include "BenchmarkInstances.h"
 
 #include <algorithm>
 #include <chrono>
@@ -74,6 +89,11 @@ public:
     }
     void assignXCoordinates() { GraphicalHypergraph::assignXCoordinates(); }
     void orderHyperedges(int layer) { GraphicalHypergraph::orderHyperedges(layer); }
+    void orderAllLayers() {
+        std::set<int> all;
+        for (const auto& [layer, _] : getLayers()) all.insert(layer);
+        GraphicalHypergraph::orderHyperedges(all);
+    }
 };
 
 // ============================================================================
@@ -567,15 +587,196 @@ static void printComparisonSummary(const std::vector<CompResult>& results) {
 }
 
 // ============================================================================
+// Part 3: one model per layer vs a single model
+// ============================================================================
+
+#ifndef BENCHMARK_DIR
+#define BENCHMARK_DIR "benchmark"
+#endif
+#ifndef NORTH_BENCHMARK_DIR
+#define NORTH_BENCHMARK_DIR "north"
+#endif
+
+namespace bi = benchmark_instances;
+
+// Each configuration is timed this many times on fresh copies; the best
+// time counts, so that a one-off hiccup of the machine does not.
+static constexpr int SCOPE_REPEATS = 3;
+
+struct ScopeInstance {
+    std::string name;
+    bool        north = false;
+    std::vector<std::pair<int, bi::HyperedgeRecord>> records; // CSV
+    bi::PreparedInstance prepared;                             // GraphML
+};
+
+struct ScopeResult {
+    std::string name;
+    bool        north = false;
+    int         mip_layers = 0;          // layers with at least two bars
+    bool        gurobi_available = false;
+    // [backend: 0 HiGHS, 1 Gurobi][scope: 0 one model per layer, 1 single model]
+    double      ms[2][2] = {};
+    int         crossings[2][2] = {};
+};
+
+static std::vector<ScopeInstance> loadScopeInstances() {
+    std::vector<ScopeInstance> instances;
+    std::vector<fs::path> csv_files;
+    if (fs::exists(BENCHMARK_DIR))
+        for (const auto& entry : fs::directory_iterator(BENCHMARK_DIR))
+            if (entry.path().extension() == ".csv") csv_files.push_back(entry.path());
+    std::sort(csv_files.begin(), csv_files.end());
+    for (const auto& path : csv_files) {
+        ScopeInstance inst;
+        inst.name = path.stem().string();
+        inst.records = bi::parseBenchmarkCsv(path);
+        instances.push_back(std::move(inst));
+    }
+    if (fs::exists(NORTH_BENCHMARK_DIR))
+        for (const auto& path : bi::findGraphFiles(NORTH_BENCHMARK_DIR)) {
+            try {
+                ScopeInstance inst;
+                inst.name = path.stem().string();
+                inst.north = true;
+                inst.prepared = bi::prepareInstance(inst.name, bi::parseGraphML(path));
+                instances.push_back(std::move(inst));
+            }
+            catch (const std::exception& ex) {
+                std::cerr << "  [SKIP] " << path.stem().string() << ": " << ex.what() << "\n";
+            }
+        }
+    return instances;
+}
+
+static void buildScopeGraph(ResultsGraph& g, const ScopeInstance& inst) {
+    // The CSV builder reports every connection it skips; once is enough.
+    std::ostringstream quiet;
+    std::streambuf* old = std::cout.rdbuf(quiet.rdbuf());
+    if (inst.north) {
+        bi::BuildStats stats;
+        bi::buildFromPrepared(g, inst.prepared, stats, false);
+    }
+    else {
+        bi::buildFromCsvRecords(g, inst.records);
+    }
+    std::cout.rdbuf(old);
+}
+
+static ScopeResult runScope(const ScopeInstance& inst, bool gurobi_available) {
+    ScopeResult r;
+    r.name = inst.name;
+    r.north = inst.north;
+    r.gurobi_available = gurobi_available;
+
+    const HorizontalOrderScope previous = horizontalOrderScope();
+    for (int backend = 0; backend < 2; ++backend) {
+        if (backend == 1 && !gurobi_available) continue;
+        setGurobiAllowed(backend == 1);
+        for (int scope = 0; scope < 2; ++scope) {
+            setHorizontalOrderScopeForTesting(scope == 0 ? HorizontalOrderScope::kPerLayer
+                : HorizontalOrderScope::kSingleModel);
+            double best = std::numeric_limits<double>::max();
+            for (int rep = 0; rep < SCOPE_REPEATS; ++rep) {
+                ResultsGraph g(inst.name);
+                buildScopeGraph(g, inst);
+                g.assignXCoordinates();
+                auto t0 = std::chrono::high_resolution_clock::now();
+                g.orderAllLayers();
+                auto t1 = std::chrono::high_resolution_clock::now();
+                best = std::min(best, std::chrono::duration<double, std::milli>(t1 - t0).count());
+
+                int crossings = 0, mip_layers = 0;
+                for (const auto& [layer, data] : g.getLayers()) {
+                    crossings += totalCrossings(data.outgoing_edges, g.nodeLayout());
+                    if (data.outgoing_edges.size() >= 2) ++mip_layers;
+                }
+                r.crossings[backend][scope] = crossings;
+                r.mip_layers = mip_layers;
+            }
+            r.ms[backend][scope] = best;
+        }
+    }
+    setGurobiAllowed(true);
+    setHorizontalOrderScopeForTesting(previous);
+    return r;
+}
+
+static void writeScopeCsv(const std::vector<ScopeResult>& results) {
+    fs::path out = SOURCE_DIR / "results_scope.csv";
+    std::ofstream f(out);
+    f << "instance;suite;mip_layers;highs_per_layer_ms;highs_single_ms;highs_per_layer_crossings;highs_single_crossings;"
+         "gurobi_per_layer_ms;gurobi_single_ms;gurobi_per_layer_crossings;gurobi_single_crossings\n";
+    for (const auto& r : results) {
+        f << r.name << ";" << (r.north ? "north" : "csv") << ";" << r.mip_layers << ";"
+            << fmtDouble(r.ms[0][0]) << ";" << fmtDouble(r.ms[0][1]) << ";"
+            << r.crossings[0][0] << ";" << r.crossings[0][1] << ";";
+        if (r.gurobi_available)
+            f << fmtDouble(r.ms[1][0]) << ";" << fmtDouble(r.ms[1][1]) << ";"
+                << r.crossings[1][0] << ";" << r.crossings[1][1] << "\n";
+        else
+            f << "N/A;N/A;N/A;N/A\n";
+    }
+    std::cout << "\nCSV written to " << fs::absolute(out) << "\n";
+}
+
+static void printScopeSummary(const std::vector<ScopeResult>& results, bool gurobi_available) {
+    std::cout << "\n" << std::string(86, '=') << "\n"
+        << "SUMMARY -- Part 3 (one model per layer vs a single model, best of "
+        << SCOPE_REPEATS << " runs)\n" << std::string(86, '-') << "\n"
+        << std::left << std::setw(10) << "Backend" << std::setw(8) << "Suite"
+        << std::right << std::setw(6) << "Inst"
+        << std::setw(14) << "Per layer ms" << std::setw(12) << "Single ms"
+        << std::setw(10) << "Speedup" << std::setw(14) << "Single wins"
+        << std::setw(12) << "Same cross" << "\n" << std::string(86, '-') << "\n";
+    for (int backend = 0; backend < 2; ++backend) {
+        if (backend == 1 && !gurobi_available) continue;
+        for (int suite = 0; suite < 3; ++suite) { // csv, north, all
+            int n = 0, single_wins = 0, same = 0;
+            double per = 0.0, single = 0.0;
+            for (const auto& r : results) {
+                if (suite == 0 && r.north) continue;
+                if (suite == 1 && !r.north) continue;
+                ++n;
+                per += r.ms[backend][0];
+                single += r.ms[backend][1];
+                if (r.ms[backend][1] < r.ms[backend][0]) ++single_wins;
+                if (r.crossings[backend][0] == r.crossings[backend][1]) ++same;
+            }
+            if (n == 0) continue;
+            std::cout << std::left << std::setw(10) << (backend == 0 ? "HiGHS" : "Gurobi")
+                << std::setw(8) << (suite == 0 ? "CSV" : suite == 1 ? "North" : "All")
+                << std::right << std::setw(6) << n
+                << std::setw(14) << std::fixed << std::setprecision(1) << per
+                << std::setw(12) << std::fixed << std::setprecision(1) << single
+                << std::setw(9) << std::fixed << std::setprecision(2) << (single > 0 ? per / single : 0.0) << "x"
+                << std::setw(14) << single_wins
+                << std::setw(12) << same << "\n";
+        }
+    }
+    std::cout << std::string(86, '=') << "\n";
+}
+
+// ============================================================================
 // main
 // ============================================================================
 
-int main() {
+int main(int argc, char* argv[]) {
+    bool scope_only = false;
+    for (int i = 1; i < argc; ++i) {
+        const std::string a = argv[i];
+        if (a == "--scope-only") scope_only = true;
+        else { std::cerr << "ERROR: unknown option " << a << "\n"; return 1; }
+    }
+
     std::cout << "Horizontal Order MIP — Efficiency Measurements\n";
     std::cout << "RNG seed: " << RNG_SEED << "\n";
-    std::cout << "Gurobi  : " << (isGurobiUsableForHorizontalOrderTesting()
+    const bool gurobi_available = isGurobiUsableForHorizontalOrderTesting();
+    std::cout << "Gurobi  : " << (gurobi_available
         ? "available (valid license detected) -- Gurobi columns will run"
         : "unavailable -- Gurobi columns will be reported as N/A") << "\n\n";
+
+    if (!scope_only) {
 
     // ── Part 1: stress ────────────────────────────────────────────────────────
     std::cout << "----- Part 1: Stress test (MIP only, nodes 3..25) --------------------- \n";
@@ -630,6 +831,26 @@ int main() {
     }
     printComparisonSummary(comp_results);
     writeComparisonCsv(comp_results);
+    }
+
+    // ── Part 3: one model per layer vs a single model ─────────────────────────
+    {
+        std::cout << "\n----- Part 3: one model per layer vs a single model (benchmark instances) -----\n";
+        const std::vector<ScopeInstance> instances = loadScopeInstances();
+        std::vector<ScopeResult> scope_results;
+        int done = 0;
+        for (const auto& inst : instances) {
+            try {
+                scope_results.push_back(runScope(inst, gurobi_available));
+            }
+            catch (const std::exception& ex) {
+                std::cerr << "  [SKIP] " << inst.name << ": " << ex.what() << "\n";
+            }
+            if (++done % 100 == 0) std::cout << "  " << done << " / " << instances.size() << " instances\n";
+        }
+        printScopeSummary(scope_results, gurobi_available);
+        writeScopeCsv(scope_results);
+    }
 
     return 0;
 }

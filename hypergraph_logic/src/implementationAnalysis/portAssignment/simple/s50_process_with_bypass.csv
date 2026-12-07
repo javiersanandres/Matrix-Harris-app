@@ -1,0 +1,12 @@
+he_id;type;v_id
+1;s;start
+1;t;check
+2;s;check
+2;t;fix
+2;t;ok
+3;s;fix
+3;t;retest
+4;s;retest
+4;t;done
+5;s;ok
+5;t;done

@@ -272,7 +272,7 @@ namespace hypergraph_logic {
 			relocateAndMinimize(former_equivalents, nullptr);
 			keepEquivalencesTogether();
 		}
-		computeLayout({});
+		computeLayout({}, SolveBudget::quick()); // an edit, not a move
 	}
 
 	// ============================================================================

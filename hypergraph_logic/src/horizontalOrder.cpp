@@ -1,11 +1,11 @@
 #include "HorizontalOrder.h"
-#include "Highs.h"
-#include "HighsOutcome.h"
+#include "MipBackend.h"
 #include "HorizontalOrderBackendTestHook.h"
 #include "GurobiRuntime.h"
 
 #include <algorithm>
 #include <map>
+#include <memory>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -17,7 +17,7 @@
 //
 //  Fridman, G., Vasiliev, Y., Puhkalo, V., & Ryzhov, V. (2021).
 //	"A Mixed-Integer Program for Drawing Orthogonal Hyperedges
-//	in a Hierarchical Hypergraph." 
+//	in a Hierarchical Hypergraph."
 //	In: Mathematics 9, no. 16: 1903.
 //	DOI: 10.3390/math9161903
 //
@@ -27,17 +27,23 @@
 // The paper's crossing variables CT and their big-M constraints (27)-(28) are
 // not built: with the nodes' x already fixed here, a pair's crossings are a
 // known constant for each of its two orders, so they go straight into the
-// objective as the cost of HO (see solve). What remains is the linear ordering
-// problem, a pure 0-1 ILP: same optimum, half the columns, and no big-M
-// weakening the LP relaxation. (The MipModel / MipSolveResult names below
-// are the backends' generic ones.)
+// objective as the cost of HO (see buildModel). What remains is the linear
+// ordering problem, a pure 0-1 ILP: same optimum, half the columns, and no
+// big-M weakening the LP relaxation.
 //
-// Solver backend: the model itself (columns + sparse rows, below) is built
-// once, independent of which solver ends up running it. HiGHS is
+// Solver backend: the model itself (columns + sparse rows, see MipBackend.h)
+// is built once, independent of which solver ends up running it. HiGHS is
 // always available and is the default/fallback backend. When Gurobi (any
 // version, found at run time, see GurobiRuntime.h) is installed and licensed
 // on the machine, Gurobi is used instead, since it's substantially faster on
 // this kind of ILP.
+//
+// One model per layer, or one for all of them: the layers' orders are
+// independent (each layer's crossings only depend on its own bars), so the
+// models of several layers can be solved one by one or stacked into a single
+// block-diagonal model and solved once. Both give the same optimum; which one
+// computeLayout uses is the faster one on the benchmarks (see
+// HorizontalOrderBackendTestHook.h and horizontalOrderResults.cpp).
 // ==============================================================================================
 namespace horizontal_overlapping_internal {
 
@@ -45,127 +51,26 @@ namespace horizontal_overlapping_internal {
 
     namespace {
 
-        constexpr double kInf = 1.0e30; // HiGHS' convention for "infinite" bound.
-
         // Both backends are capped at this budget: orderHyperedges() runs
         // interactively (after edits, on layout refresh, etc.), so a solver
         // that ran unbounded on a pathological instance would freeze the UI.
         // Both HiGHS and Gurobi return whatever incumbent they've found so
         // far when the limit is hit, not a hard failure -- solve() below
         // accepts that "good enough" solution the same way it would accept a
-        // proven optimum. We set the maximum time for a single layer ILP to
-        // be 1.0 seconds and 5.0 for all the layers to be computed.
+        // proven optimum. A single layer's ILP gets at most 1.0 second, and all
+        // the layers together the layout's budget (SolveBudget's
+        // hyperedge_order_seconds: 5.0 for a full layout, 0.35 after an edit).
         constexpr double kSolveTimeLimitSeconds = 1.0;
-        constexpr double kSolveAllLayersTimeLimitSeconds = 5.0;
 
-        // Incrementally-built row-wise sparse constraint, plus the finished bounds.
-        // One instance == one constraint "lo <= sum(idx[i]*val[i]) <= hi".
-        struct SparseRow {
-            std::vector<int> idx;
-            std::vector<double> val;
-            double lo;
-            double hi;
-        };
-
-        struct MipModel {
-            std::vector<double> col_lower, col_upper, col_cost, col_guess;
-            std::vector<HighsVarType> col_integrality;
-            std::vector<SparseRow> rows;
-        };
-
-        // What a backend hands back: whether it found something usable, and if so
-        // the column values.
-        struct MipSolveResult {
-            bool success = false;
-            std::vector<double> col_value;
-            bool out_of_time = false; // Gurobi only: see GurobiSolution::out_of_time
-        };
-
-        // ── HiGHS backend ──────────────────────────────────────────────────────
-        MipSolveResult solveWithHighs(const MipModel& m, int total_mip_layers) {
-            MipSolveResult result;
-
-            HighsModel model;
-            HighsLp& lp = model.lp_;
-            lp.num_col_ = static_cast<int>(m.col_lower.size());
-            lp.num_row_ = static_cast<int>(m.rows.size());
-            lp.col_cost_ = m.col_cost;
-            lp.col_lower_ = m.col_lower;
-            lp.col_upper_ = m.col_upper;
-            lp.integrality_ = m.col_integrality;
-            lp.sense_ = ObjSense::kMinimize;
-            lp.offset_ = 0.0;
-
-            lp.row_lower_.reserve(m.rows.size());
-            lp.row_upper_.reserve(m.rows.size());
-            lp.a_matrix_.format_ = MatrixFormat::kRowwise;
-            lp.a_matrix_.start_.reserve(m.rows.size() + 1);
-            for (const auto& row : m.rows) {
-                lp.row_lower_.push_back(row.lo);
-                lp.row_upper_.push_back(row.hi);
-                lp.a_matrix_.index_.insert(lp.a_matrix_.index_.end(), row.idx.begin(), row.idx.end());
-                lp.a_matrix_.value_.insert(lp.a_matrix_.value_.end(), row.val.begin(), row.val.end());
-                lp.a_matrix_.start_.push_back(static_cast<int>(lp.a_matrix_.index_.size()));
-            }
-            lp.a_matrix_.num_col_ = lp.num_col_;
-            lp.a_matrix_.num_row_ = lp.num_row_;
-
-            Highs highs;
-            highs.setOptionValue("output_flag", false);
-            highs.setOptionValue("time_limit", std::min(kSolveTimeLimitSeconds, kSolveAllLayersTimeLimitSeconds / total_mip_layers));
-            if (highs.passModel(model) != HighsStatus::kOk) return result;
-
-            // Warm start from the layer's existing hyperedge order (see
-            // col_guess in solve()). Purely advisory: if HiGHS can't use it for
-            // any reason, it just falls back to solving from scratch.
-            HighsSolution guess;
-            guess.col_value = m.col_guess;
-            guess.value_valid = true;
-            highs.setSolution(guess);
-
-            // Reaching the time limit is not a failure: run() then returns
-            // kWarning and the best order found so far is still usable.
-            const HighsStatus run_status = highs.run();
-            if (!hypergraph_logic::highs_outcome::hasUsableSolution(highs, run_status)) return result;
-
-            result.success = true;
-            result.col_value = highs.getSolution().col_value;
-            return result;
-        }
-
-        // ── Gurobi backend ─────────────────────────────────────────────────────
-
-        // Installed and licensed here (checked once per process, see
-        // GurobiRuntime.h), and not turned off (setGurobiAllowed).
         bool gurobiUsable() {
             return gurobiInUse();
         }
 
-        MipSolveResult solveWithGurobi(const MipModel& m, int total_mip_layers) {
-            GurobiMip mip;
-            mip.lower = m.col_lower;
-            mip.upper = m.col_upper;
-            mip.cost = m.col_cost;
-            mip.start = m.col_guess; // warm start from the layer's existing hyperedge order
-            mip.binary.reserve(m.col_integrality.size());
-            for (HighsVarType t : m.col_integrality) mip.binary.push_back(t == HighsVarType::kInteger);
-            mip.rows.reserve(m.rows.size());
-            for (const auto& row : m.rows)
-                mip.rows.push_back({ row.idx.data(), row.val.data(), static_cast<int>(row.idx.size()), row.lo, row.hi });
-            mip.time_limit = std::min(kSolveTimeLimitSeconds, kSolveAllLayersTimeLimitSeconds / total_mip_layers);
-
-            GurobiSolution solution = solveMipWithGurobi(mip);
-            MipSolveResult result;
-            result.success = solution.success;
-            result.col_value = std::move(solution.x);
-            result.out_of_time = solution.out_of_time;
-            return result;
-        }
-
     } // namespace
 
-    // ── backend-override test hook (see HorizontalOrderBackendTestHook.h) ──────
+    // ── test hooks (see HorizontalOrderBackendTestHook.h) ──────────────────────
     ILPBackendOverride g_backend_override = ILPBackendOverride::kAuto;
+    HorizontalOrderScope g_scope = HorizontalOrderScope::kSingleModel;
 
     void setHorizontalOrderBackendOverrideForTesting(ILPBackendOverride mode) {
         g_backend_override = mode;
@@ -175,13 +80,61 @@ namespace horizontal_overlapping_internal {
         return gurobiUsable();
     }
 
+    void setHorizontalOrderScopeForTesting(HorizontalOrderScope scope) {
+        g_scope = scope;
+    }
+
+    HorizontalOrderScope horizontalOrderScope() {
+        return g_scope;
+    }
+
+    // ── Solve: Gurobi if usable (or forced), else HiGHS ─────────────────────────
+    //
+    // Normally (kAuto) Gurobi is tried first when this build has it and a
+    // valid license is actually present on this machine right now; a Gurobi
+    // that fails to run falls back to HiGHS rather than giving up, but one that
+    // runs out of time does not (HiGHS would only spend a budget of its own on
+    // it: the layers keep their order, as when HiGHS runs out). A forced backend
+    // (see HorizontalOrderBackendTestHook.h) skips that auto-detect entirely,
+    // for benchmarking one solver in isolation; it is read once here and
+    // reset immediately so it can never apply to a later call.
+    static mip::SolveResult solveModel(const mip::Model& model, double time_limit) {
+        ILPBackendOverride backend = g_backend_override;
+        g_backend_override = ILPBackendOverride::kAuto;
+
+        mip::SolveResult result;
+        switch (backend) {
+        case ILPBackendOverride::kForceHighs:
+            result = mip::solveWithHighs(model, time_limit);
+            break;
+        case ILPBackendOverride::kForceGurobi:
+            result = mip::solveWithGurobi(model, time_limit);
+            // No fallback here on purpose: a caller that explicitly forced
+            // Gurobi wants to know Gurobi failed, not get a HiGHS number back
+            // mislabeled as Gurobi's.
+            break;
+        case ILPBackendOverride::kAuto:
+        default:
+            if (gurobiUsable()) {
+                result = mip::solveWithGurobi(model, time_limit);
+            }
+            // HiGHS steps in when Gurobi is not there or failed to run; not when it ran
+            // out of time, which HiGHS would only repeat with a budget of its own.
+            if (!result.success && !result.out_of_time) {
+                result = mip::solveWithHighs(model, time_limit);
+            }
+            break;
+        }
+        return result;
+    }
+
     HorizontalOrderSolver::HorizontalOrderSolver(
         int layer,
-        int total_mip_layers,
         std::map<int, LayerData>& layers,
-        const std::unordered_map<Node*, NodeLayout>& node_layout)
+        const std::unordered_map<Node*, NodeLayout>& node_layout,
+        double time_limit_seconds)
         : layer_(layer)
-        , total_mip_layers_(total_mip_layers)
+        , time_limit_seconds_(time_limit_seconds)
         , layer_data_(layers.at(layer))
         , node_layout_(node_layout)
     {
@@ -221,8 +174,8 @@ namespace horizontal_overlapping_internal {
     // that never shows. (A node of the other layer that only shares that x
     // has its line moved aside by the port assignment: no sure crossing either.)
     //
-    // Both take span(e1) already computed: solve() computes each edge's span
-    // once, instead of once per pair it is in.
+    // Both take span(e1) already computed: buildModel() computes each edge's
+    // span once, instead of once per pair it is in.
     int HorizontalOrderSolver::acs(const Span& s1, const HyperedgePtr& e2) const {
         int count = 0;
         for (const auto& src : e2->getSources()) {
@@ -242,9 +195,9 @@ namespace horizontal_overlapping_internal {
     }
 
 
-    // ── solve ─────────────────────────────────────────────────────────────────────
+    // ── buildModel ────────────────────────────────────────────────────────────────
     //
-    // Builds and solves the model (26)-(30), without CT.
+    // Appends the model (26)-(30), without CT, of this layer to 'model'.
     //
     // Both backends need the variables indexed, so we do the following:
     // Edges are indexed 0...n-1 in the order they appear in outgoing_edges.
@@ -264,22 +217,15 @@ namespace horizontal_overlapping_internal {
     // left are the transitivity ones:
     //   (29): 0 <= HO[i][j] - HO[i][k] + HO[j][k] <= 1  for all i<j<k
     //
-    // After the solve, outgoing_edges is re-sorted by the induced order:
-    // e_i comes before e_j (higher bar) iff HO[i][j] = 1.
-    void HorizontalOrderSolver::solve() {
+    // The columns are appended after whatever 'model' already holds, so the
+    // models of several layers can share one Model (see orderLayersTogether).
+    void HorizontalOrderSolver::buildModel(mip::Model& model) {
         auto& edges = layer_data_.outgoing_edges;
         int n = static_cast<int>(edges.size());
+        HO_idx_.assign(n, std::vector<int>(n, -1));
 
         // Nothing to order with fewer than two edges.
         if (n < 2) return;
-
-        // ── Assemble the backend-neutral model ──────────────────────────────────
-        //
-        // HO[i][j] for all i < j, flattened into columns and looked up via this
-        // index table.
-        std::vector<std::vector<int>> HO_idx(n, std::vector<int>(n, -1));
-
-        MipModel model;
 
         // Warm start from the layer's CURRENT hyperedge order, i.e. exactly
         // what's already in outgoing_edges before this call reorders it.
@@ -292,26 +238,12 @@ namespace horizontal_overlapping_internal {
         // BY CONSTRUCTION here -- the guess is simply HO[i][j]=1 for all
         // i<j. That makes this a genuinely feasible integral starting
         // solution (the current order, unchanged), not just a rough hint.
-        auto addColumn = [&](double lower, double upper, double cost, bool integer, double guess) -> int {
-            int idx = static_cast<int>(model.col_lower.size());
-            model.col_lower.push_back(lower);
-            model.col_upper.push_back(upper);
-            model.col_cost.push_back(cost);
-            model.col_integrality.push_back(integer ? HighsVarType::kInteger : HighsVarType::kContinuous);
-            model.col_guess.push_back(guess);
-            return idx;
-            };
 
         // Each edge's span, once.
         std::vector<Span> spans;
         spans.reserve(n);
         for (const auto& e : edges) spans.push_back(computeSpan(e));
 
-        model.col_lower.reserve(n * (n - 1) / 2);
-        model.col_upper.reserve(n * (n - 1) / 2);
-        model.col_cost.reserve(n * (n - 1) / 2);
-        model.col_integrality.reserve(n * (n - 1) / 2);
-        model.col_guess.reserve(n * (n - 1) / 2);
         for (int i = 0; i < n; ++i) {
             for (int j = i + 1; j < n; ++j) {
                 // The pair's crossings in each of its two orders.
@@ -320,7 +252,7 @@ namespace horizontal_overlapping_internal {
 
                 // Guess: keep the current order, i.e. HO[i][j] = 1 (e_i, at
                 // the smaller CURRENT index, stays above e_j).
-                HO_idx[i][j] = addColumn(0.0, 1.0, up - down, /*integer=*/true, /*guess=*/1.0);
+                HO_idx_[i][j] = model.addColumn(0.0, 1.0, up - down, /*integer=*/true, /*guess=*/1.0);
             }
         }
 
@@ -328,68 +260,26 @@ namespace horizontal_overlapping_internal {
         //
         // For all i < j < k:  0 <= HO[i][j] - HO[i][k] + HO[j][k] <= 1
         // Each row is built as it is: its three columns are always distinct.
-        model.rows.reserve(static_cast<size_t>(n) * (n - 1) * (n - 2) / 6);
-        for (int i = 0; i < n; ++i) {
-            for (int j = i + 1; j < n; ++j) {
-                for (int k = j + 1; k < n; ++k) {
-                    SparseRow row;
-                    row.idx = { HO_idx[i][j], HO_idx[i][k], HO_idx[j][k] };
-                    row.val = { 1.0, -1.0, 1.0 };
-                    row.lo = 0.0;
-                    row.hi = 1.0;
-                    model.rows.push_back(std::move(row));
-                }
-            }
-        }
+        model.rows.reserve(model.rows.size() + static_cast<size_t>(n) * (n - 1) * (n - 2) / 6);
+        for (int i = 0; i < n; ++i)
+            for (int j = i + 1; j < n; ++j)
+                for (int k = j + 1; k < n; ++k)
+                    model.addRow({ HO_idx_[i][j], HO_idx_[i][k], HO_idx_[j][k] }, { 1.0, -1.0, 1.0 }, 0.0, 1.0);
+    }
 
-        // ── Solve: Gurobi if usable (or forced), else HiGHS ─────────────────────
-        //
-        // Normally (kAuto) Gurobi is tried first when this build has it and a
-        // valid license is actually present on this machine right now; a Gurobi
-        // that fails to run falls back to HiGHS rather than giving up, but one that
-        // runs out of time does not (HiGHS would only spend a budget of its own on
-        // it: the layer keeps its order, as when HiGHS runs out). A forced backend
-        // (see HorizontalOrderBackendTestHook.h) skips that auto-detect entirely,
-        // for benchmarking one solver in isolation; it is read once here and
-        // reset immediately so it can never apply to a later call.
-        ILPBackendOverride backend = g_backend_override;
-        g_backend_override = ILPBackendOverride::kAuto;
+    // ── applySolution ─────────────────────────────────────────────────────────────
+    //
+    // Re-sorts outgoing_edges by the order the solution induces:
+    // e_i comes before e_j (higher bar) iff HO[i][j] = 1.
+    void HorizontalOrderSolver::applySolution(const std::vector<double>& col_value) {
+        auto& edges = layer_data_.outgoing_edges;
+        int n = static_cast<int>(edges.size());
+        if (n < 2) return;
 
-        MipSolveResult result;
-        switch (backend) {
-        case ILPBackendOverride::kForceHighs:
-            result = solveWithHighs(model, total_mip_layers_);
-            break;
-        case ILPBackendOverride::kForceGurobi:
-            result = solveWithGurobi(model, total_mip_layers_);
-            // No fallback here on purpose: a caller that explicitly forced
-            // Gurobi wants to know Gurobi failed, not get a HiGHS number back
-            // mislabeled as Gurobi's.
-            break;
-        case ILPBackendOverride::kAuto:
-        default:
-            if (gurobiUsable()) {
-                result = solveWithGurobi(model, total_mip_layers_);
-            }
-            // HiGHS steps in when Gurobi is not there or failed to run; not when it ran
-            // out of time, which HiGHS would only repeat with a budget of its own.
-            if (!result.success && !result.out_of_time) {
-                result = solveWithHighs(model, total_mip_layers_);
-            }
-            break;
-        }
-
-        if (!result.success) {
-            // The ILP could not be resolved in time and therefore
-            // the previous order is preserved.
-            return;
-        }
-
-        // ── Extract order and re-sort outgoing_edges ──────────────────────────
         std::vector<double> score(n, 0.0);
         for (int i = 0; i < n; ++i) {
             for (int j = i + 1; j < n; ++j) {
-                double ho = result.col_value[HO_idx[i][j]];
+                double ho = col_value[HO_idx_[i][j]];
                 if (ho > 0.5) {
                     score[i] += 1.0; // e_i is above e_j
                 }
@@ -412,23 +302,97 @@ namespace horizontal_overlapping_internal {
             sorted_edges[rank] = edges[order[rank]];
         edges = std::move(sorted_edges);
     }
+
+    // ── solve ─────────────────────────────────────────────────────────────────────
+    //
+    // This layer's model on its own.
+    void HorizontalOrderSolver::solve() {
+        if (layer_data_.outgoing_edges.size() < 2) return;
+
+        mip::Model model;
+        buildModel(model);
+        mip::SolveResult result = solveModel(model, time_limit_seconds_);
+
+        // The ILP could not be resolved in time and therefore
+        // the previous order is preserved.
+        if (!result.success) return;
+        applySolution(result.col_value);
+    }
+
+    // ── orderLayersTogether ───────────────────────────────────────────────────────
+    //
+    // The models of every given layer stacked into one, solved once. The budget
+    // is the one the layers would have had one by one: kSolveTimeLimitSeconds
+    // per layer, total_seconds at most.
+    void orderLayersTogether(const std::set<int>& layer_ids,
+        std::map<int, LayerData>& layers,
+        const std::unordered_map<Node*, NodeLayout>& node_layout,
+        double total_seconds)
+    {
+        std::vector<std::unique_ptr<HorizontalOrderSolver>> solvers;
+        mip::Model model;
+        for (int layer : layer_ids) {
+            auto it = layers.find(layer);
+            if (it == layers.end() || it->second.outgoing_edges.size() < 2) continue;
+            solvers.push_back(std::make_unique<HorizontalOrderSolver>(
+                layer, layers, node_layout, total_seconds));
+            solvers.back()->buildModel(model);
+        }
+        if (solvers.empty()) return;
+
+        const double time_limit = std::min(total_seconds,
+            kSolveTimeLimitSeconds * static_cast<double>(solvers.size()));
+        mip::SolveResult result = solveModel(model, time_limit);
+        if (!result.success) return; // every layer keeps its order
+        for (auto& solver : solvers) solver->applySolution(result.col_value);
+    }
+
+    // ── orderLayerAlone ───────────────────────────────────────────────────────────
+    //
+    // One layer's model on its own, within time_limit_seconds. Layers that do
+    // not exist or have fewer than two bars are left as they are.
+    void orderLayerAlone(int layer,
+        std::map<int, LayerData>& layers,
+        const std::unordered_map<Node*, NodeLayout>& node_layout,
+        double time_limit_seconds)
+    {
+        auto it = layers.find(layer);
+        if (it == layers.end() || it->second.outgoing_edges.size() < 2) return;
+        HorizontalOrderSolver(layer, layers, node_layout, time_limit_seconds).solve();
+    }
 } // namespace horizontal_overlapping_internal
 
 
 // ============================================================================
 // GraphicalHypergraph::orderHyperedges
-// 
-// Constructs a HorizontalOrderSolver for the given layer and delegates 
-// immediately. This must be called after assignXCoordinates() and before 
-// assignPorts(), since the port-ordering policy depends on hyperedge order 
+//
+// Constructs a HorizontalOrderSolver for the given layer and delegates
+// immediately. This must be called after assignXCoordinates() and before
+// assignPorts(), since the port-ordering policy depends on hyperedge order
 // being already established.
+//
+// The set overload orders several layers, either one model per layer or a
+// single model for all of them (see horizontalOrderScope()).
 // ============================================================================
 namespace hypergraph_logic {
     using namespace horizontal_overlapping_internal;
 
-    void GraphicalHypergraph::orderHyperedges(int layer, int total_mip_layers) {
-        if (layers_.find(layer) == layers_.end()) return;
-        if (layers_.at(layer).outgoing_edges.size() < 2) return;
-        HorizontalOrderSolver(layer, total_mip_layers, layers_, node_layout_).solve();
+    void GraphicalHypergraph::orderHyperedges(int layer) {
+        orderLayerAlone(layer, layers_, node_layout_,
+            std::min(kSolveTimeLimitSeconds, solve_budget_.hyperedge_order_seconds));
+    }
+
+    // One model per layer: each gets an even share of the budget, one second
+    // at most.
+    void GraphicalHypergraph::orderHyperedges(const std::set<int>& layers) {
+        const double total_seconds = solve_budget_.hyperedge_order_seconds;
+        if (horizontalOrderScope() == HorizontalOrderScope::kSingleModel) {
+            orderLayersTogether(layers, layers_, node_layout_, total_seconds);
+            return;
+        }
+        const double per_layer = std::min(kSolveTimeLimitSeconds,
+            total_seconds / static_cast<double>(std::max<size_t>(1, layers.size())));
+        for (int layer : layers)
+            orderLayerAlone(layer, layers_, node_layout_, per_layer);
     }
 } // namespace hypergraph_logic

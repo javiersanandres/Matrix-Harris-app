@@ -37,8 +37,10 @@ namespace hypergraph_logic {
                 void placeUnpositioned(int first, int last) { placeUnpositionedNodes(first, last); }
                 std::optional<double> guess(const Node* n) const { return guessX(n, {}); }
                 bool hasValidLayout(const Node* n) const { return validLayout(n) != nullptr; }
-                void forgetLayout(Node* n) { node_layout_.erase(n); }
+                // As a node just inserted into its layer: no layout, and waiting to be placed.
+                void forgetLayout(Node* n) { node_layout_.erase(n); unplaced_[n] = n->weak_from_this(); }
                 void setLayoutOwner(Node* key, const NodePtr& owner) { node_layout_[key].node = owner; }
+                int sanitize() { return sanitizeType2Conflicts(); }
             };
 
             // ============================================================================
@@ -1212,6 +1214,104 @@ namespace hypergraph_logic {
                 ASSERT_EQ(R->getLayer(), 3);
                 ASSERT_EQ(c->getLayer(), 4);
                 EXPECT_EQ(layerCrossings(G), 0);
+            }
+
+            // ════════════════════════════════════════════════════════════════════════
+            // sanitizeType2Conflicts: no two dummy chains cross when Brandes-Köpf runs
+            // ════════════════════════════════════════════════════════════════════════
+
+            // Pairs of inner segments (dummy -> dummy, one to one) that cross, all gaps.
+            static int crossingInnerSegments(TestGraph& G) {
+                auto inner = [](Node* u, Node* v) {
+                    if (!u->isDummy() || !v->isDummy()) return false;
+                    auto c = u->getChildren();
+                    auto p = v->getParents();
+                    return c.size() == 1 && c[0].get() == v && p.size() == 1 && p[0].get() == u;
+                };
+                int pairs = 0;
+                for (const auto& [layer, data] : G.layers()) {
+                    auto next = G.layers().find(layer + 1);
+                    if (next == G.layers().end()) continue;
+                    std::vector<int> lower;
+                    for (const auto& n : data.nodes) {
+                        auto c = n->getChildren();
+                        if (c.size() != 1 || !inner(n.get(), c[0].get())) continue;
+                        const auto& below = next->second.nodes;
+                        lower.push_back(static_cast<int>(std::find(below.begin(), below.end(), c[0]) - below.begin()));
+                    }
+                    for (size_t i = 0; i < lower.size(); i++)
+                        for (size_t j = i + 1; j < lower.size(); j++)
+                            if (lower[j] < lower[i]) pairs++;
+                }
+                return pairs;
+            }
+
+            // a -> x and b -> y skip layers 1 and 2 (x and y hang from chains of real
+            // boxes), so each is a chain of two dummies. The two dummies of layer 2 are
+            // then swapped by hand: the chains cross between layers 1 and 2.
+            struct CrossedChains {
+                TestGraph G{ "crossed_chains" };
+                NodePtr a, b, x, y;
+                Node* a1 = nullptr; Node* a2 = nullptr; Node* b1 = nullptr; Node* b2 = nullptr;
+                CrossedChains() {
+                    a = G.createNode("a", 0, 0, nullptr);
+                    b = G.createNode("b", 0, 1, nullptr);
+                    NodePtr e = G.createNode("e", 0, 2, nullptr);
+                    NodePtr f = G.createNode("f", 0, 3, nullptr);
+                    NodePtr e1 = G.createNode("e1", 1, 0, e), e2 = G.createNode("e2", 2, 0, e1);
+                    NodePtr f1 = G.createNode("f1", 1, 1, f), f2 = G.createNode("f2", 2, 1, f1);
+                    x = G.createNode("x", 3, 0, e2);
+                    y = G.createNode("y", 3, 1, f2);
+                    G.addConnection(a, x);
+                    G.addConnection(b, y);
+                    // Each chain's dummies: the one of layer 1 hangs from a (or b).
+                    for (const auto& n : G.layers().at(1).nodes) {
+                        if (!n->isDummy()) continue;
+                        Node* top = n.get();
+                        Node* below = top->getChildren().front().get();
+                        const bool from_a = !top->getParents().empty() && top->getParents().front() == a;
+                        (from_a ? a1 : b1) = top;
+                        (from_a ? a2 : b2) = below;
+                    }
+                }
+                void crossThem() {
+                    auto& row = G.layers().at(2).nodes;
+                    auto ia = std::find_if(row.begin(), row.end(), [&](const NodePtr& n) { return n.get() == a2; });
+                    auto ib = std::find_if(row.begin(), row.end(), [&](const NodePtr& n) { return n.get() == b2; });
+                    std::iter_swap(ia, ib);
+                }
+            };
+
+            TEST(SanitizeType2Conflicts, NoConflictLeavesTheOrderAlone) {
+                CrossedChains c;
+                ASSERT_TRUE(c.a1 && c.a2 && c.b1 && c.b2);
+                ASSERT_EQ(crossingInnerSegments(c.G), 0);
+                std::map<int, std::vector<Node*>> before;
+                for (const auto& [layer, _] : c.G.layers()) before[layer] = layerNodes(c.G, layer);
+                EXPECT_EQ(c.G.sanitize(), 0);
+                for (const auto& [layer, nodes] : before) EXPECT_EQ(layerNodes(c.G, layer), nodes) << "layer " << layer;
+            }
+
+            TEST(SanitizeType2Conflicts, CrossedChainsAreUncrossed) {
+                CrossedChains c;
+                ASSERT_TRUE(c.a1 && c.a2 && c.b1 && c.b2);
+                c.crossThem();
+                ASSERT_EQ(crossingInnerSegments(c.G), 1) << "the case needs the two chains crossed";
+                EXPECT_EQ(c.G.sanitize(), 1);
+                EXPECT_EQ(crossingInnerSegments(c.G), 0);
+            }
+
+            // Through the layout: Brandes-Köpf then draws both chains straight.
+            TEST(SanitizeType2Conflicts, LayoutDrawsCrossedChainsStraight) {
+                CrossedChains c;
+                ASSERT_TRUE(c.a1 && c.a2 && c.b1 && c.b2);
+                c.crossThem();
+                ASSERT_EQ(crossingInnerSegments(c.G), 1);
+                c.G.computeLayout();
+                EXPECT_EQ(crossingInnerSegments(c.G), 0);
+                const auto& nl = c.G.getNodeLayout();
+                EXPECT_DOUBLE_EQ(nl.at(c.a1).x, nl.at(c.a2).x) << "a's chain is one vertical line";
+                EXPECT_DOUBLE_EQ(nl.at(c.b1).x, nl.at(c.b2).x) << "b's chain is one vertical line";
             }
         } // namespace minimizeCrossings
     } // namespace graphicalhypergraph_tests

@@ -676,6 +676,17 @@ namespace hypergraph_logic {
 		// does nothing meanwhile).
 		bool keep_equivalences_together_ = true;
 
+		// Nodes inserted into a layer (addNodeToLayer: new nodes, new dummies, relocated
+		// nodes) that no placement pass has covered yet. placeUnpositionedNodes only moves
+		// these: any other node keeps its place in the order, even without a layout, so
+		// that the order the sifter last left stays as it was. Kept with a weak pointer,
+		// so an entry for a deleted node never applies to a new one at the same address.
+		std::unordered_map<const Node*, std::weak_ptr<Node>> unplaced_;
+		bool isUnplaced(const Node* node) const {
+			auto it = unplaced_.find(node);
+			return it != unplaced_.end() && it->second.lock().get() == node;
+		}
+
 		// ============================================================================
 		// Equivalence helpers
 		// ============================================================================
@@ -1157,7 +1168,8 @@ namespace hypergraph_logic {
 		// that were appended to a layer without any real position (new dummies, new parents...)
 		// sit at its end only by accident; since the sifter keeps the current orders as its
 		// starting point, subclasses that know where nodes were drawn (GraphicalHypergraph) move
-		// those nodes to a sensible spot first. Every other node keeps its relative order.
+		// those nodes (the ones in unplaced_) to a sensible spot first. Every other node keeps
+		// its relative order.
 		//
 		virtual void placeUnpositionedNodes(int /*first_layer*/, int /*last_layer*/) {}
 
@@ -1343,6 +1355,20 @@ namespace hypergraph_logic {
 		// LayerData::nodes. Returns the crossing count of that group after the pass.
 		//
 		int minimizeCrossingsForNodes(const std::vector<Node*>& nodes, int start_layer, int end_layer);
+
+		// ── sanitizeType2Conflicts ───────────────────────────────────────────────────
+		//
+		// Brandes-Köpf takes an order with no Type 2 conflict: no two inner segments
+		// (dummy -> dummy, one to one: the pieces of one long connection) cross. The
+		// crossing minimizations keep that, but this is the safety net for any path that
+		// does not: if some gap has two inner segments crossing, the layers from the
+		// first such gap to the last, widened to whole dummy chains, are sifted again
+		// with every node in them (the sifter writes them in the order of its blocks, a
+		// whole chain being one block, so no two chains cross there). Should any conflict
+		// be left, every layer is sifted. Returns how many pairs of inner segments
+		// crossed before (0: nothing was touched).
+		//
+		int sanitizeType2Conflicts();
 
 	private:
 		// ── relabelLayerContents ─────────────────────────────────────────────────────────

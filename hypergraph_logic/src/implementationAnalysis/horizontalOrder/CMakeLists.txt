@@ -9,6 +9,8 @@ FetchContent_Declare(
 )
 FetchContent_MakeAvailable(json)
 
+include(${CMAKE_CURRENT_SOURCE_DIR}/../../portAssignment/sources.cmake) # PORT_ASSIGNMENT_SOURCES
+
 add_executable(horizontalOrderResults
     horizontalOrderResults.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/../../horizontalOrder.cpp
@@ -22,13 +24,22 @@ add_executable(horizontalOrderResults
     ${CMAKE_CURRENT_SOURCE_DIR}/../../GraphicalHypergraph.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/../../GraphicalHypergraphBlocks.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/../../GraphicalHypergraphPersistence.cpp
-    ${CMAKE_CURRENT_SOURCE_DIR}/../../portAssignment.cpp
+    ${PORT_ASSIGNMENT_SOURCES}
+    ${CMAKE_CURRENT_SOURCE_DIR}/../../MipBackend.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/../../Text.cpp
 )
 
 target_include_directories(horizontalOrderResults
     PRIVATE
         ${CMAKE_SOURCE_DIR}/hypergraph_logic/include
+        ${CMAKE_CURRENT_SOURCE_DIR}/..   # BenchmarkInstances.h
+)
+
+# Part 3 runs on the benchmarks' instances (see BenchmarkInstances.h).
+target_compile_definitions(horizontalOrderResults
+    PRIVATE
+        BENCHMARK_DIR="${CMAKE_CURRENT_SOURCE_DIR}/../benchmarkAnalysis/benchmark"
+        NORTH_BENCHMARK_DIR="${CMAKE_CURRENT_SOURCE_DIR}/../benchmarkAnalysis/north"
 )
 
 # HiGHS -- the highs::highs target already exists at this point in the build

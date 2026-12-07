@@ -1479,11 +1479,103 @@ namespace hypergraph_logic {
 		return group;
 	}
 
+	// ── Dummy chains at the edges of a sifted window ─────────────────────────────
+	//
+	// The sifter reads one layer past each end of its window and orders its blocks (a
+	// whole dummy chain is one block) over all of them, but only writes the window
+	// back. A chain running past an end is therefore ordered by the sifter there and
+	// left as it was in the layer outside: two chains can then cross in the gap at the
+	// edge (a Type 2 conflict, which Brandes-Köpf cannot take), while the sifter,
+	// counting on its own block order, sees no crossing at all. Inside the window that
+	// cannot happen: the layers there are written in the block order.
+	//
+	// So, after sifting, the two gaps at the edges are checked; if two inner segments
+	// cross in either, the window is widened to whole chains (widenToWholeChains) and
+	// sifted again. Then every chain the window touches is inside it, and its block
+	// order is also the order written back. Widening every window up front would do
+	// the same, but makes most passes on large matrices almost global (Çatalhöyük:
+	// about 20 s per edit); the conflict shows up in only a few edits.
+
+	// An inner segment, as Brandes-Köpf has it: dummy -> dummy, one to one.
+	static bool isInnerSegment(const Node* u, const Node* v) {
+		if (!u->isDummy() || !v->isDummy()) return false;
+		auto children = u->getChildren();
+		if (children.size() != 1 || children[0].get() != v) return false;
+		auto parents = v->getParents();
+		return parents.size() == 1 && parents[0].get() == u;
+	}
+
+	// Whether two inner segments between layer 'upper' and the next one cross.
+	static bool innerSegmentsCross(const std::map<int, LayerData>& layers, int upper) {
+		auto top = layers.find(upper), bottom = layers.find(upper + 1);
+		if (top == layers.end() || bottom == layers.end()) return false;
+		std::unordered_map<const Node*, int> pos;
+		for (int i = 0; i < static_cast<int>(bottom->second.nodes.size()); i++) pos[bottom->second.nodes[i].get()] = i;
+		int highest = -1; // lower end of the inner segments met so far, left to right along 'upper'
+		for (const auto& n : top->second.nodes) {
+			auto children = n->getChildren();
+			if (children.size() != 1 || !isInnerSegment(n.get(), children[0].get())) continue;
+			auto it = pos.find(children[0].get());
+			if (it == pos.end()) continue;
+			if (it->second < highest) return true;
+			highest = it->second;
+		}
+		return false;
+	}
+
+	// How many pairs of inner segments between layer 'upper' and the next one cross.
+	static int crossingInnerSegments(const std::map<int, LayerData>& layers, int upper) {
+		auto top = layers.find(upper), bottom = layers.find(upper + 1);
+		if (top == layers.end() || bottom == layers.end()) return 0;
+		std::unordered_map<const Node*, int> pos;
+		for (int i = 0; i < static_cast<int>(bottom->second.nodes.size()); i++) pos[bottom->second.nodes[i].get()] = i;
+		std::vector<int> lower; // lower end of each inner segment, left to right along 'upper'
+		for (const auto& n : top->second.nodes) {
+			auto children = n->getChildren();
+			if (children.size() != 1 || !isInnerSegment(n.get(), children[0].get())) continue;
+			if (auto it = pos.find(children[0].get()); it != pos.end()) lower.push_back(it->second);
+		}
+		int pairs = 0;
+		for (size_t i = 0; i < lower.size(); i++)
+			for (size_t j = i + 1; j < lower.size(); j++)
+				if (lower[j] < lower[i]) pairs++;
+		return pairs;
+	}
+
+	static bool chainsCrossAtTheEdges(const std::map<int, LayerData>& layers, int start_layer, int end_layer) {
+		return innerSegmentsCross(layers, start_layer - 1) || innerSegmentsCross(layers, end_layer);
+	}
+
+	// Widens [start_layer, end_layer] until no inner segment joins layer start_layer - 1
+	// to start_layer, nor end_layer to end_layer + 1.
+	static void widenToWholeChains(const std::map<int, LayerData>& layers, int& start_layer, int& end_layer) {
+		for (bool widened = true; widened;) {
+			widened = false;
+			if (auto it = layers.find(end_layer); it != layers.end())
+				for (const auto& n : it->second.nodes)
+					for (Node* d = n.get();;) { // down to the bottom of its chain
+						auto children = d->getChildren();
+						if (children.size() != 1 || !isInnerSegment(d, children[0].get())) break;
+						d = children[0].get();
+						if (d->getLayer() > end_layer) { end_layer = d->getLayer(); widened = true; }
+					}
+			if (auto it = layers.find(start_layer); it != layers.end())
+				for (const auto& n : it->second.nodes)
+					for (Node* d = n.get();;) { // up to the top of its chain
+						auto parents = d->getParents();
+						if (parents.size() != 1 || !isInnerSegment(parents[0].get(), d)) break;
+						d = parents[0].get();
+						if (d->getLayer() < start_layer) { start_layer = d->getLayer(); widened = true; }
+					}
+		}
+	}
+
 	// ── minimizeCrossings ────────────────────────────────────────────────────────
 	//
 	// Runs the global sifting algorithm over [start_layer, end_layer] (the last layer
 	// when end_layer is -1), writing the optimised order back to LayerData::nodes and
-	// returning the crossing count (of the group sifted, when there is one).
+	// returning the crossing count (of the group sifted, when there is one). Widened
+	// to whole dummy chains when chains would otherwise cross at its edges (see above).
 	int Hypergraph::minimizeCrossings(int sifting_rounds, int start_layer, int end_layer,
 		const std::vector<Node*>& affected, const std::vector<Node*>& moved)
 	{
@@ -1491,22 +1583,30 @@ namespace hypergraph_logic {
 		int last_layer = static_cast<int>(layers_.rbegin()->first);
 		if (end_layer < 0 || end_layer > last_layer) end_layer = last_layer;
 		if (start_layer > end_layer) return 0;
-		placeUnpositionedNodes(start_layer, end_layer);
 
 		std::vector<Node*> seeds = affected;
 		seeds.insert(seeds.end(), moved.begin(), moved.end());
-		std::unordered_set<Node*> group = crossingGroup(seeds, std::max(0, start_layer - 1), end_layer + 1);
-		if (!seeds.empty() && group.empty()) return 0; // none of them is in the graph any more
+		auto sift = [&](int first, int last) {
+			placeUnpositionedNodes(first, last);
+			std::unordered_set<Node*> group = crossingGroup(seeds, std::max(0, first - 1), last + 1);
+			if (!seeds.empty() && group.empty()) return 0; // none of them is in the graph any more
 
-		// No barycenter seeding here: it would reorder every layer, and inner calls are
-		// meant to keep the current orders as much as possible.
-		GlobalSifter sifter(start_layer, end_layer, layers_, false, moved, std::move(group), equivalencesToSift());
-		// No need to sift if we are already optimal, but the seed order may differ from
-		// the layers (the moved node's descendants), so it is still written back.
-		if (sifter.countCrossings() == 0) { sifter.writeBack(); return 0; }
-		sifter.runSifting(sifting_rounds);
-		sifter.writeBack();
-		return sifter.countCrossings();
+			// No barycenter seeding here: it would reorder every layer, and inner calls are
+			// meant to keep the current orders as much as possible.
+			GlobalSifter sifter(first, last, layers_, false, moved, std::move(group), equivalencesToSift());
+			// No need to sift if we are already optimal, but the seed order may differ from
+			// the layers (the moved node's descendants), so it is still written back.
+			if (sifter.countCrossings() == 0) { sifter.writeBack(); return 0; }
+			sifter.runSifting(sifting_rounds);
+			sifter.writeBack();
+			return sifter.countCrossings();
+		};
+		int crossings = sift(start_layer, end_layer);
+		if (chainsCrossAtTheEdges(layers_, start_layer, end_layer)) {
+			widenToWholeChains(layers_, start_layer, end_layer);
+			crossings = sift(start_layer, end_layer);
+		}
+		return crossings;
 	}
 
 	// ── minimizeCrossingsForNodes ────────────────────────────────────────────────
@@ -1515,7 +1615,8 @@ namespace hypergraph_logic {
 	// for crossing information), restricted to the nodes' components (crossingGroup),
 	// then sifts only the blocks that contain the given nodes to find their locally
 	// best positions within the current ordering. The result is written back to
-	// LayerData::nodes.
+	// LayerData::nodes. Widened to whole dummy chains when chains would otherwise
+	// cross at its edges (see above).
 
 	int Hypergraph::minimizeCrossingsForNodes(
 		const std::vector<Node*>& nodes,
@@ -1524,14 +1625,55 @@ namespace hypergraph_logic {
 	{
 		if (getLayers().empty() || nodes.empty()) return 0;
 
-		placeUnpositionedNodes(start_layer, end_layer);
-		std::unordered_set<Node*> group = crossingGroup(nodes, std::max(0, start_layer - 1), end_layer + 1);
-		if (group.empty()) return 0;
-		GlobalSifter sifter(start_layer, end_layer, layers_, false, {}, std::move(group), equivalencesToSift());
-		if (sifter.countCrossings() == 0) return 0; // No need to sift if we are already optimal.
-		sifter.siftNodes(nodes);
-		sifter.writeBack();
-		return sifter.countCrossings();
+		auto sift = [&](int first, int last) {
+			placeUnpositionedNodes(first, last);
+			std::unordered_set<Node*> group = crossingGroup(nodes, std::max(0, first - 1), last + 1);
+			if (group.empty()) return 0;
+			GlobalSifter sifter(first, last, layers_, false, {}, std::move(group), equivalencesToSift());
+			// No need to sift if we are already optimal, but the order is still written back:
+			// the count is taken on the order of the sifter's blocks, in which no two dummy
+			// chains cross, and the layers may not be in that order yet (Type 2 conflicts).
+			if (sifter.countCrossings() == 0) { sifter.writeBack(); return 0; }
+			sifter.siftNodes(nodes);
+			sifter.writeBack();
+			return sifter.countCrossings();
+		};
+		int crossings = sift(start_layer, end_layer);
+		if (chainsCrossAtTheEdges(layers_, start_layer, end_layer)) {
+			widenToWholeChains(layers_, start_layer, end_layer);
+			crossings = sift(start_layer, end_layer);
+		}
+		return crossings;
+	}
+
+	// ── sanitizeType2Conflicts ───────────────────────────────────────────────────
+	int Hypergraph::sanitizeType2Conflicts() {
+		if (layers_.empty()) return 0;
+		auto conflicts = [&](int& first_gap, int& last_gap) {
+			int pairs = 0;
+			first_gap = INT_MAX;
+			last_gap = INT_MIN;
+			for (const auto& [layer, _] : layers_) {
+				const int here = crossingInnerSegments(layers_, layer);
+				if (here == 0) continue;
+				pairs += here;
+				first_gap = std::min(first_gap, layer);
+				last_gap = std::max(last_gap, layer);
+			}
+			return pairs;
+		};
+		int first_gap, last_gap;
+		const int found = conflicts(first_gap, last_gap);
+		if (found == 0) return 0;
+
+		// Both layers of every gap with a conflict, and every chain through them, whole.
+		int start_layer = first_gap, end_layer = last_gap + 1;
+		widenToWholeChains(layers_, start_layer, end_layer);
+		// No group: every node of those layers is sifted and written back in block order.
+		minimizeCrossings(3, start_layer, end_layer);
+		if (conflicts(first_gap, last_gap) > 0)
+			minimizeCrossings(3, layers_.begin()->first, layers_.rbegin()->first);
+		return found;
 	}
 
 } // namespace hypergraph_logic

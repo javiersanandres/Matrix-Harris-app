@@ -39,13 +39,15 @@ set(UI_INCLUDE_DIR "${UI_DIR}/include")
 
 # ── Sources shared by every benchmark executable ─────────────────────────
 set(HYPERGRAPH_SRC_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../..")
+include(${HYPERGRAPH_SRC_DIR}/portAssignment/sources.cmake) # PORT_ASSIGNMENT_SOURCES
 
 set(BENCHMARK_COMMON_SOURCES
     ${HYPERGRAPH_SRC_DIR}/minimizeCrossings.cpp
     ${HYPERGRAPH_SRC_DIR}/minimizeCrossingsILP.cpp
     ${HYPERGRAPH_SRC_DIR}/GurobiRuntime.cpp
     ${HYPERGRAPH_SRC_DIR}/horizontalCoordinates.cpp
-    ${HYPERGRAPH_SRC_DIR}/portAssignment.cpp
+    ${PORT_ASSIGNMENT_SOURCES}
+    ${HYPERGRAPH_SRC_DIR}/MipBackend.cpp
     ${HYPERGRAPH_SRC_DIR}/Node.cpp
     ${HYPERGRAPH_SRC_DIR}/Hyperedge.cpp
     ${HYPERGRAPH_SRC_DIR}/Hypergraph.cpp

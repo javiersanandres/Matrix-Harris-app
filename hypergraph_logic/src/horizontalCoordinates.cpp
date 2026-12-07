@@ -465,6 +465,10 @@ namespace hypergraph_logic {
 
 		using namespace bk_internal;
 
+		// Brandes-Köpf takes no Type 2 conflict (two inner segments crossing): any left
+		// by an earlier edit is removed first (see Hypergraph::sanitizeType2Conflicts).
+		sanitizeType2Conflicts();
+
 		BrandesKopf bk(layers_, layout_settings_.block_sep);
 		if (bk.g_.nodes.empty()) return;
 
