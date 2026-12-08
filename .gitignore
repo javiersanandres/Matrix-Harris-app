@@ -33,6 +33,7 @@ cmake_install.cmake
 CMakeSettings.json
 Makefile
 *.cmake
+!sources.cmake
 !CMakeLists.txt
 
 # Test results

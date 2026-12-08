@@ -43,7 +43,7 @@ include(${HYPERGRAPH_SRC_DIR}/portAssignment/sources.cmake) # PORT_ASSIGNMENT_SO
 
 set(BENCHMARK_COMMON_SOURCES
     ${HYPERGRAPH_SRC_DIR}/minimizeCrossings.cpp
-    ${HYPERGRAPH_SRC_DIR}/minimizeCrossingsILP.cpp
+    ${HYPERGRAPH_SRC_DIR}/minimizeCrossingsMIP.cpp
     ${HYPERGRAPH_SRC_DIR}/GurobiRuntime.cpp
     ${HYPERGRAPH_SRC_DIR}/horizontalCoordinates.cpp
     ${PORT_ASSIGNMENT_SOURCES}
@@ -59,6 +59,7 @@ set(BENCHMARK_COMMON_SOURCES
     ${UI_DIR}/src/HypergraphRenderer.cpp
     ${UI_DIR}/src/NodeVisuals.cpp
     ${HYPERGRAPH_SRC_DIR}/horizontalOrder.cpp
+    ${HYPERGRAPH_SRC_DIR}/horizontalOrderMIP.cpp
     ${HYPERGRAPH_SRC_DIR}/Text.cpp
 )
 

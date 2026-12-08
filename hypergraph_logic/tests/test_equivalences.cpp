@@ -1,7 +1,7 @@
 #include "GraphicalHypergraph.h"
 #include "GlobalSifting.h"
-#include "ILPBackendTestHook.h"
-#include "ILPCancellationToken.h"
+#include "MIPBackendTestHook.h"
+#include "MIPCancellationToken.h"
 #include <gtest/gtest.h>
 
 #include <fstream>
@@ -11,10 +11,10 @@
 #include <string>
 #include <vector>
 
-// The hooks the next exact solve takes (defined in minimizeCrossingsILP.cpp).
+// The hooks the next exact solve takes (defined in minimizeCrossingsMIP.cpp).
 namespace sifting_internal {
-    extern hypergraph_logic::ILPCancellationToken* g_active_cancel_token;
-    extern ILPBackendOverride g_ilp_backend_override;
+    extern hypergraph_logic::MIPCancellationToken* g_active_cancel_token;
+    extern MIPBackendOverride g_mip_backend_override;
 }
 
 // ============================================================================
@@ -1311,7 +1311,7 @@ namespace hypergraph_logic {
 
         // ── Exact solve ───────────────────────────────────────────────────────
         //
-        // The whole drawing, solved by the ILP itself (not the heuristic baseline it is
+        // The whole drawing, solved by the MIP itself (not the heuristic baseline it is
         // compared with), then written back and the chains synced, as the global
         // minimization does.
 
@@ -1319,7 +1319,7 @@ namespace hypergraph_logic {
             const int last = g.layers().rbegin()->first;
             sifting_internal::GlobalSifter s(0, last, g.layers(), true, {}, {},
                 with_equivalences ? g.getEquivalences() : std::vector<EquivalenceChain>{});
-            const int crossings = s.runCrossingILP(30.0);
+            const int crossings = s.runCrossingMIP(30.0);
             if (crossings >= 0) {
                 s.writeBackFromG1Order();
                 g.syncChains();
@@ -1342,7 +1342,7 @@ namespace hypergraph_logic {
             }
         };
 
-        TEST(EquivalenceILP, ARealBoxNeverEndsInsideAChain) {
+        TEST(EquivalenceMIP, ARealBoxNeverEndsInsideAChain) {
             Between free;
             EXPECT_EQ(solveExactly(free.g), 0);
             EXPECT_TRUE(free.xInside());
@@ -1357,7 +1357,7 @@ namespace hypergraph_logic {
             EXPECT_EQ(crossings, t.g.crossings(true));
         }
 
-        TEST(EquivalenceILP, ADummyGoesInsideAChainWhenThatIsCheapest) {
+        TEST(EquivalenceMIP, ADummyGoesInsideAChainWhenThatIsCheapest) {
             // L, L2, M -> a and R, R2, M -> b, a ≡ b, and M -> C two layers down. Out of
             // the chain, M's dummy d crosses two connections; between a and b, only the line.
             Sifted g("dummy inside");
@@ -1382,7 +1382,7 @@ namespace hypergraph_logic {
             EXPECT_EQ(crossings, g.crossings(true));
         }
 
-        TEST(EquivalenceILP, OnRandomDrawingsItCountsWhatItDrawsAndKeepsTheChainsTogether) {
+        TEST(EquivalenceMIP, OnRandomDrawingsItCountsWhatItDrawsAndKeepsTheChainsTogether) {
             // Chains of two members and of more (the two ways of counting the line), on
             // drawings with long connections.
             int longer_chains = 0;
@@ -1412,7 +1412,7 @@ namespace hypergraph_logic {
                 sifting_internal::GlobalSifter s(0, last, g.layers(), true, {}, {}, g.getEquivalences());
                 s.runSifting(3, false, true);
                 const int heuristic = s.countCrossings();
-                const int crossings = s.runCrossingILP(30.0);
+                const int crossings = s.runCrossingMIP(30.0);
                 ASSERT_GE(crossings, 0) << "seed " << seed;
                 EXPECT_LE(crossings, heuristic) << "seed " << seed;
                 s.writeBackFromG1Order();
@@ -1436,7 +1436,7 @@ namespace hypergraph_logic {
             return inside;
         }
 
-        TEST(EquivalenceILP, EveryLineCrossingItCountsIsADummyInsideAChain) {
+        TEST(EquivalenceMIP, EveryLineCrossingItCountsIsADummyInsideAChain) {
             // What the solve reports is the connections' crossings plus one per dummy
             // between the members of a chain: the hops the lines are drawn with.
             int with_dummies_inside = 0;
@@ -1469,7 +1469,7 @@ namespace hypergraph_logic {
             EXPECT_GT(with_dummies_inside, 0); // the lines' cost was really tested
         }
 
-        TEST(EquivalenceILP, TwinsKeepTheirOrderWhileTheRestIsSolved) {
+        TEST(EquivalenceMIP, TwinsKeepTheirOrderWhileTheRestIsSolved) {
             // P -> {x, y, z} is one connection, so x, y and z share their hub: twins. Q -> w
             // starts left of them and crosses all three; w ≡ v, Q -> v, keeps a chain in
             // the row, which is never fixed.
@@ -1490,7 +1490,7 @@ namespace hypergraph_logic {
 
             const int last = g.layers().rbegin()->first;
             sifting_internal::GlobalSifter s(0, last, g.layers(), false, {}, {}, g.getEquivalences());
-            const int crossings = s.runCrossingILP(30.0);
+            const int crossings = s.runCrossingMIP(30.0);
             ASSERT_EQ(crossings, 0);
             s.writeBackFromG1Order();
             g.syncChains();
@@ -1503,15 +1503,15 @@ namespace hypergraph_logic {
             EXPECT_EQ(crossings, g.crossings(true));
         }
 
-        TEST(ILPHooks, AMinimizationThatNeverSolvesLeavesNoHookBehind) {
-            using sifting_internal::ILPBackendOverride;
-            auto arm = [](ILPCancellationToken& token) {
-                beginInterruptibleILP(token);
-                sifting_internal::setILPBackendOverrideForTesting(ILPBackendOverride::kForceGurobi);
+        TEST(MIPHooks, AMinimizationThatNeverSolvesLeavesNoHookBehind) {
+            using sifting_internal::MIPBackendOverride;
+            auto arm = [](MIPCancellationToken& token) {
+                beginInterruptibleMIP(token);
+                sifting_internal::setMIPBackendOverrideForTesting(MIPBackendOverride::kForceGurobi);
             };
             auto expectDropped = [] {
                 EXPECT_EQ(sifting_internal::g_active_cancel_token, nullptr);
-                EXPECT_EQ(sifting_internal::g_ilp_backend_override, ILPBackendOverride::kAuto);
+                EXPECT_EQ(sifting_internal::g_mip_backend_override, MIPBackendOverride::kAuto);
             };
 
             // No crossings: it returns before the exact solve.
@@ -1521,7 +1521,7 @@ namespace hypergraph_logic {
                 childAtEnd(g, "a", A);
                 childAtEnd(g, "b", B);
                 g.computeLayout();
-                ILPCancellationToken token;
+                MIPCancellationToken token;
                 arm(token);
                 EXPECT_EQ(g.minimizeCrossings(), 0);
                 expectDropped();
@@ -1531,7 +1531,7 @@ namespace hypergraph_logic {
                 Graph g("one connection");
                 childAtEnd(g, "a", boxAtEnd(g, "A", 0));
                 g.computeLayout();
-                ILPCancellationToken token;
+                MIPCancellationToken token;
                 arm(token);
                 EXPECT_THROW(g.minimizeCrossings(), std::logic_error);
                 expectDropped();

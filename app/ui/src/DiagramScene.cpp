@@ -4,6 +4,8 @@
 #include "NodeEditorWidgets.h"
 #include "NodeVisuals.h"
 #include "LayoutTypes.h"
+#include "LayoutTimePrediction.h"
+#include "MinimizingProgressDialog.h"
 #include "UiStyle.h"
 #include "OptionsHelp.h"
 #include "PieceClipboard.h"
@@ -48,6 +50,13 @@ namespace ui {
     namespace {
         // One full breath of the candidates' glow, in milliseconds.
         constexpr double PULSE_PERIOD_MS = 1400.0;
+
+        // An edit with the full solve budget whose redraw is predicted to take
+        // at least this long runs behind the "Actualizando el dibujo" dialog.
+        constexpr double kLayoutDialogSeconds = 0.5;
+        // Any other such edit still shows it if its redraw, predicted quick,
+        // is still running after this long (the prediction misses a few).
+        constexpr int kLayoutDialogDelayMs = 800;
 
         // Layout transition and lift timings, in milliseconds.
         constexpr int GLIDE_MS = 340;
@@ -168,7 +177,7 @@ namespace ui {
                 // from where it was dropped); a refused move glides it back.
                 const auto from = nodeCenters();
                 try {
-                    regular_editor_->relocateNode(node->shared_from_this(), new_x, -new_y);
+                    runFullBudgetEdit([&] { regular_editor_->relocateNode(node->shared_from_this(), new_x, -new_y); });
                 }
                 catch (const std::exception&) {
                     rebuildAnimated(from);
@@ -189,7 +198,7 @@ namespace ui {
             this, [this](Node* node, double new_x, double new_y) {
                 const auto from = nodeCenters();
                 try {
-                    joint_editor_->relocateNode(node->shared_from_this(), new_x, -new_y);
+                    runFullBudgetEdit([&] { joint_editor_->relocateNode(node->shared_from_this(), new_x, -new_y); });
                 }
                 catch (const std::exception&) {
                     rebuildAnimated(from);
@@ -989,8 +998,10 @@ QToolButton#rowButton:pressed { background: #E4E7FF; }
             if (st == InteractionState::WaitingForSecondNode_AddEquivalence) {
                 // Drawn as the project's new equivalences are.
                 const bool continuous = projectSettings() ? projectSettings()->equivalence_continuous : true;
-                if (is_joint_) joint_editor_->addEquivalence(first_ptr, second_ptr, continuous);
-                else           regular_editor_->addEquivalence(first_ptr, second_ptr, continuous);
+                runFullBudgetEdit([&] {
+                    if (is_joint_) joint_editor_->addEquivalence(first_ptr, second_ptr, continuous);
+                    else           regular_editor_->addEquivalence(first_ptr, second_ptr, continuous);
+                });
             }
             if (st == InteractionState::WaitingForSecondNode_AddConnectionParent) {
                 // first is child, second is parent
@@ -1352,6 +1363,15 @@ QToolButton#rowButton:pressed { background: #E4E7FF; }
     QWidget* DiagramScene::dialogParent() const {
         const auto v = views();
         return v.isEmpty() ? nullptr : v.front()->window();
+    }
+
+    void DiagramScene::runFullBudgetEdit(const std::function<void()>& edit) {
+        const double expected = predictedFullLayoutSeconds(currentGraph());
+        MinimizingProgressDialog::runLayoutUpdate(dialogParent(),
+            [this, &edit](const MinimizingProgressDialog::StageReporter& stage) {
+                if (is_joint_) joint_editor_->reportingLayoutStages(stage, edit);
+                else           regular_editor_->reportingLayoutStages(stage, edit);
+            }, expected, expected < kLayoutDialogSeconds ? kLayoutDialogDelayMs : 0);
     }
 
     // ============================================================================
@@ -2350,9 +2370,11 @@ QToolButton#rowButton:pressed { background: #E4E7FF; }
         endPieceMove();
         try {
             const NodePtr anchor = move.anchor ? move.anchor->shared_from_this() : nullptr;
-            if (!move.diagram_id.empty()) joint_editor_->moveHypergraph(move.diagram_id, click_x, top_layer);
-            else if (is_joint_)           joint_editor_->moveComponent(anchor, click_x, top_layer);
-            else                          regular_editor_->moveComponent(anchor, click_x, top_layer);
+            runFullBudgetEdit([&] {
+                if (!move.diagram_id.empty()) joint_editor_->moveHypergraph(move.diagram_id, click_x, top_layer);
+                else if (is_joint_)           joint_editor_->moveComponent(anchor, click_x, top_layer);
+                else                          regular_editor_->moveComponent(anchor, click_x, top_layer);
+            });
         }
         catch (const std::exception& e) {
             showError(e);

@@ -1285,6 +1285,18 @@ Double-click to rename</translation>
         <translation>Minimizing crossings</translation>
     </message>
     <message>
+        <source>Actualizando el dibujo</source>
+        <translation>Updating the drawing</translation>
+    </message>
+    <message>
+        <source>Colocando de nuevo las cajas y las conexiones tras el cambio. En un esquema de este tamaño tarda alrededor de 1 segundo.</source>
+        <translation>Placing the boxes and connections again after the change. In a diagram this size it takes about 1 second.</translation>
+    </message>
+    <message>
+        <source>Colocando de nuevo las cajas y las conexiones tras el cambio. En un esquema de este tamaño tarda alrededor de %1 segundos.</source>
+        <translation>Placing the boxes and connections again after the change. In a diagram this size it takes about %1 seconds.</translation>
+    </message>
+    <message>
         <source>Reordenando las cajas para que las conexiones se crucen lo menos posible. Tardará %1 segundos como máximo.</source>
         <translation>Reordering the boxes so the connections cross as little as possible. It will take %1 seconds at most.</translation>
     </message>
@@ -1301,6 +1313,10 @@ Double-click to rename</translation>
         <translation>Stops the search and uses the best drawing found so far</translation>
     </message>
     <message>
+        <source>Aplicando el cambio…</source>
+        <translation>Applying the change…</translation>
+    </message>
+    <message>
         <source>Deteniendo la búsqueda…</source>
         <translation>Stopping the search…</translation>
     </message>
@@ -1315,6 +1331,18 @@ Double-click to rename</translation>
     <message>
         <source>Aplicando el resultado…</source>
         <translation>Applying the result…</translation>
+    </message>
+    <message>
+        <source>Colocando las cajas…</source>
+        <translation>Placing the boxes…</translation>
+    </message>
+    <message>
+        <source>Ordenando las conexiones…</source>
+        <translation>Ordering the connections…</translation>
+    </message>
+    <message>
+        <source>Dibujando las conexiones…</source>
+        <translation>Drawing the connections…</translation>
     </message>
     <message>
         <source>Tiempo transcurrido: %1</source>

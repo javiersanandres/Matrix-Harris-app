@@ -212,12 +212,15 @@ namespace hypergraph_logic {
 		node_layout_.clear();
 		edge_layout_.clear();
 		layer_layout_.clear();
-		solve_budget_ = budget; // read by orderHyperedges and refinePortsWithILP
+		solve_budget_ = budget; // read by orderHyperedges and refinePortsWithMIP
 
 		shareBoxSizes(); // boxes created since the last layout too
+		reportStage(LayoutStage::PlacingBoxes);
 		assignXCoordinates();
 		unplaced_.clear(); // every node has a layout now
+		reportStage(LayoutStage::OrderingBars);
 		orderHyperedges(mip_layers);
+		reportStage(LayoutStage::DrawingLines);
 		assignPorts();
 		assignYCoordinates();
 		refreshUncertainPorts();

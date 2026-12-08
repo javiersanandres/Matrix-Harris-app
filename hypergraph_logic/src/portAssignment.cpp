@@ -37,9 +37,9 @@
 //                                              
 //   3. reduceHorizontalJogs() /
 //      solveVerticalOverlaps()   — Solves conflicts and reduces jogs.
-//   4. recentring and straightening passes, then refinePortsWithILP(), which
+//   4. recentring and straightening passes, then refinePortsWithMIP(), which
 //      takes the greedy drawing as the start of an integer model and keeps
-//      the model's drawing when it is better (portAssignmentILP.cpp).
+//      the model's drawing when it is better (portAssignmentMIP.cpp).
 // ============================================================================
 namespace hypergraph_logic {
     using namespace port_assignment_internal;
@@ -47,7 +47,7 @@ namespace hypergraph_logic {
     void GraphicalHypergraph::assignPorts() {
         int layer_count = static_cast<int>(layers_.size());
 
-        // Brandes-Köpf's x, before any step below moves a box: what the ILP
+        // Brandes-Köpf's x, before any step below moves a box: what the MIP
         // refinement keeps the drawing close to.
         std::unordered_map<Node*, double> bk_x;
         for (const auto& [layer, data] : layers_)
@@ -74,7 +74,7 @@ namespace hypergraph_logic {
         straightenSingleLinkChains();
         centerSingleHyperedgeTerminalNodes(assigner_ptrs);
         restoreFanSymmetry();
-        refinePortsWithILP(bk_x);
+        refinePortsWithMIP(bk_x);
     }
 
 } // namespace hypergraph_logic

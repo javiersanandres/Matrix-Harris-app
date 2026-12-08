@@ -1,92 +1,69 @@
 #pragma once
 #include "GraphicalHypergraph.h"
+#include "HorizontalOrderMIP.h"
 #include "LayoutTypes.h"
 
+#include <map>
 #include <set>
 #include <unordered_map>
 #include <vector>
 
-namespace hypergraph_logic::mip { struct Model; } // MipBackend.h
+// ============================================================================
+// The vertical order of the horizontal bars in each layer gap: the pipeline
+// (heuristic, then the MIP of HorizontalOrderMIP.h). See horizontalOrder.cpp.
+//
+// Everything below works on the bar numbers of one layer: a bar's position in
+// the layer's outgoing_edges when the call started. The pieces are public so
+// the tests can check each one on its own.
+// ============================================================================
 
 namespace horizontal_overlapping_internal {
 
     using namespace hypergraph_logic;
 
-    // ── HorizontalOrderSolver ─────────────────────────────────────────────────────
-    //
-    // Internal helper that solves the model described in equations (26)–(30) of
-    // Fridman et al. (2021) for a single layer pair, establishing the vertical
-    // order of hyperedge horizontal segments so as to minimise crossing count.
-    //
-    // The problem is formulated in the following manner:
-    // 
-    // Given the set E_H of outgoing hyperedges on layer 'layer' (all pairs
-    // ordered e_1 ≺ e_2 by their index in outgoing_edges), the model, a 0-1
-    // ILP (the linear ordering problem), introduces:
-    //
-    //   HO_{e1,e2} in {0,1}   1 if e1 is higher than e2, 0 otherwise.
-    //
-    // The objective (26) minimises the crossings between every two hyperedges.
-    // The paper counts them in variables CT_{e1,e2}; here, with the nodes' x
-    // already known, each pair's crossings in either order are constants, so
-    // they are the cost of HO itself and CT is not needed (see solve()).
-    //
-    // Auxiliary quantities (computed from node x-coordinates):
-    //   acs(e1, e2) —> sources of e2 that lie strictly inside span(e1).
-    //   act(e1, e2) —> targets of e2 that lie strictly inside span(e1).
-    //   span(e)     —> [min x(v), max x(v)] over all sources and targets of e.
-    struct HorizontalOrderSolver {
+    // The crossings of every pair of bars in either order (see BarCosts), in
+    // one sweep along x: O((n + p) log(n + p) + K) for n bars with p ends in
+    // all, K being the (span, end) pairs that actually meet, plus the n x n
+    // table itself.
+    BarCosts computeBarCosts(const std::vector<HyperedgePtr>& bars,
+        const std::unordered_map<Node*, NodeLayout>& node_layout);
 
-        // time_limit_seconds: what solve() may take on this layer. The caller
-        // works it out from the layout's budget (see orderHyperedges); a
-        // solver only used through buildModel/applySolution ignores it.
-        HorizontalOrderSolver(int layer,
-            std::map<int, LayerData>& layers,
-            const std::unordered_map<Node*, NodeLayout>& node_layout,
-            double time_limit_seconds);
+    // The strongly connected components of the preference graph, which has an
+    // arc a -> b whenever a above b costs fewer crossings than b above a. Each
+    // component lists its bars by ascending number. Any order that keeps every
+    // component in its own best order and every arc between two components
+    // pointing down is optimal (see mergeComponents).
+    std::vector<std::vector<int>> preferenceComponents(const BarCosts& costs);
 
-        // ── solve ─────────────────────────────────────────────────────────────────
-        //
-        // Solves the ILP (with Gurobi when it is usable, otherwise HiGHS) and
-        // re-sorts outgoing_edges in-place. If no solution is found in time,
-        // the layer keeps its order.
-        void solve();
+    // The crossings no order of 'bars' can avoid: the cheaper order of every
+    // pair.
+    long long unavoidableCrossings(const BarCosts& costs, const std::vector<int>& bars);
 
-        // The two halves of solve(), for solving several layers in one model
-        // (orderLayersTogether): buildModel appends this layer's columns and
-        // rows to 'model' and remembers where they went; applySolution reads
-        // them back from the solved model's column values and re-sorts
-        // outgoing_edges.
-        void buildModel(mip::Model& model);
-        void applySolution(const std::vector<double>& col_value);
+    // A lower bound on what any order of 'bars' costs above
+    // unavoidableCrossings: a packing of the preference graph's 3-cycles (each
+    // one has an arc some order must reverse). 0 past kBoundMaxBars bars.
+    constexpr int kBoundMaxBars = 250;
+    long long cycleLowerBound(const BarCosts& costs, const std::vector<int>& bars);
 
-    private:
-        int layer_;
-        double time_limit_seconds_;
-        LayerData& layer_data_;
-        const std::unordered_map<Node*, NodeLayout>& node_layout_;
+    // The heuristic order of 'bars' (given top first, in their current order):
+    // the better of the current order and the Eades-Lin-Smyth greedy, each
+    // improved by insertion local search (sifting), then a short iterated
+    // local search. Stops early when it reaches
+    // unavoidableCrossings + 'lower_bound'. Deterministic.
+    std::vector<int> heuristicOrder(const BarCosts& costs, const std::vector<int>& bars,
+        long long lower_bound = 0);
 
-        // ── Span computation ──────────────────────────────────────────────────────
-        struct Span { double lo; double hi; };
-        Span computeSpan(const HyperedgePtr& edge) const;
+    // One order of all n bars from each component's own order: every
+    // component's order kept, every preference arc between components
+    // respected, and otherwise the bars' current order (number) kept.
+    std::vector<int> mergeComponents(const BarCosts& costs,
+        const std::vector<std::vector<int>>& component_orders);
 
-        // ── Crossing auxiliary counts ─────────────────────────────────────────────
-        //
-        // acs(e1, e2): number of sources of e2 strictly inside span(e1).
-        // act(e1, e2): number of targets of e2 strictly inside span(e1).
-        // Both take span(e1), computed once per edge by solve().
-        int acs(const Span& span_e1, const HyperedgePtr& e2) const;
-        int act(const Span& span_e1, const HyperedgePtr& e2) const;
-
-        // Column of HO[i][j] (i < j) in the model buildModel last appended to.
-        std::vector<std::vector<int>> HO_idx_;
-    };
-
-    // Orders the bars of every given layer with a single model: the layers'
-    // models stacked block by block, solved once (see horizontalOrder.cpp).
-    void orderLayersTogether(const std::set<int>& layer_ids,
+    // Orders the bars of every given layer, within total_seconds (at most
+    // kSolveTimeLimitSeconds of MIP per layer that needs one).
+    void orderLayers(const std::set<int>& layer_ids,
         std::map<int, LayerData>& layers,
         const std::unordered_map<Node*, NodeLayout>& node_layout,
-        double total_seconds = 5.0);
+        double total_seconds);
 
 } // namespace horizontal_overlapping_internal

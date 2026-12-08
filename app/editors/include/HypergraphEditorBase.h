@@ -1,6 +1,6 @@
 #pragma once
 #include "GraphicalHypergraph.h"
-#include "ILPCancellationToken.h"
+#include "MIPCancellationToken.h"
 
 #include <algorithm>
 #include <cstdint>
@@ -713,11 +713,13 @@ namespace app_logic {
 		// and commits the snapshot only if both succeed. Although minimizeCrossings does
 		// not change the topology it does change the visible ordering of nodes, which
 		// the user may want to undo. minimmizeCrossings call will last 5 seconds at most.
-		int minimizeCrossings() {
+		// on_stage, if given, hears each step of the layout as it starts (from the
+		// thread running this; see GraphicalHypergraph::setLayoutStageListener).
+		int minimizeCrossings(const std::function<void(LayoutStage)>& on_stage = {}) {
 			auto saved = derived().takeSnapshot();
 			try {
 				int crossings = derived().graph().minimizeCrossings();
-				derived().graph().computeLayout();
+				computeLayoutReporting(on_stage);
 				commitSnapshot(std::move(saved));
 				return crossings;
 			}
@@ -737,18 +739,45 @@ namespace app_logic {
 		// thread, or the UI will be unable to process the Pause click (or
 		// anything else) while this runs. Do not call this again, on any editor,
 		// before a previously-armed call has actually started and returned.
-		int minimizeCrossingsInterruptible(ILPCancellationToken& token) {
+		int minimizeCrossingsInterruptible(MIPCancellationToken& token,
+			const std::function<void(LayoutStage)>& on_stage = {}) {
 			auto saved = derived().takeSnapshot();
 			try {
-				beginInterruptibleILP(token);
+				beginInterruptibleMIP(token);
 				int crossings = derived().graph().minimizeCrossings();
-				derived().graph().computeLayout();
+				computeLayoutReporting(on_stage);
 				commitSnapshot(std::move(saved));
 				return crossings;
 			}
 			catch (...) {
 				throw;
 			}
+		}
+
+		// computeLayout(), telling on_stage (if any) each step as it starts.
+		void computeLayoutReporting(const std::function<void(LayoutStage)>& on_stage) {
+			auto& graph = derived().graph();
+			struct Unlisten {
+				decltype(graph) g; // a reference: graph is auto&
+				~Unlisten() { g.setLayoutStageListener({}); }
+			} unlisten{ graph };
+			graph.setLayoutStageListener(on_stage);
+			graph.computeLayout();
+		}
+
+		// Runs edit (a call to one of this editor's operations), telling on_stage
+		// (if any) each step of the layouts it runs as it starts, from the thread
+		// running this. For the progress dialog of the edits with the full solve
+		// budget (relocateNode, addEquivalence, moveComponent, ...).
+		void reportingLayoutStages(const std::function<void(LayoutStage)>& on_stage,
+			const std::function<void()>& edit) {
+			auto& graph = derived().graph();
+			struct Unlisten {
+				decltype(graph) g; // a reference: graph is auto&
+				~Unlisten() { g.setLayoutStageListener({}); }
+			} unlisten{ graph };
+			graph.setLayoutStageListener(on_stage);
+			edit();
 		}
 
 		// ── relocateNode ───────────────────────────────────────────────────────────────

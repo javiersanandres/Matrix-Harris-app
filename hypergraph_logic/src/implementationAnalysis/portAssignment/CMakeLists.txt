@@ -1,7 +1,7 @@
 # ============================================================================
 # portAssignment — CMakeLists.txt
 #
-#   portAssignmentResults — greedy port assignment vs greedy + ILP on the
+#   portAssignmentResults — greedy port assignment vs greedy + MIP on the
 #                           benchmarks of benchmarkAnalysis (CSV and North
 #                           DAGs), then the Qt viewer showing both drawings
 #                           of every instance (HypergraphRenderer).
@@ -25,11 +25,12 @@ include(${HYPERGRAPH_SRC_DIR}/portAssignment/sources.cmake) # PORT_ASSIGNMENT_SO
 add_executable(portAssignmentResults
     portAssignmentResults.cpp
     ${HYPERGRAPH_SRC_DIR}/minimizeCrossings.cpp
-    ${HYPERGRAPH_SRC_DIR}/minimizeCrossingsILP.cpp
+    ${HYPERGRAPH_SRC_DIR}/minimizeCrossingsMIP.cpp
     ${HYPERGRAPH_SRC_DIR}/GurobiRuntime.cpp
     ${HYPERGRAPH_SRC_DIR}/MipBackend.cpp
     ${HYPERGRAPH_SRC_DIR}/horizontalCoordinates.cpp
     ${HYPERGRAPH_SRC_DIR}/horizontalOrder.cpp
+    ${HYPERGRAPH_SRC_DIR}/horizontalOrderMIP.cpp
     ${PORT_ASSIGNMENT_SOURCES}
     ${HYPERGRAPH_SRC_DIR}/Node.cpp
     ${HYPERGRAPH_SRC_DIR}/Hyperedge.cpp

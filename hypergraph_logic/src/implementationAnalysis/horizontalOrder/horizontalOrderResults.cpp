@@ -2,14 +2,14 @@
 // horizontalOrderResults.cpp
 //
 // Efficiency measurements for the horizontal-order MIP (equations 26-30,
-// Fridman et al. 2021).
+// Fridman et al. 2021), run alone (HorizontalOrderPipeline::kMipOnly).
 //
 // Two-layer random hypergraphs are generated inline. All tests are performed
 // on the single layer boundary of a two-layer graph, since the MIP is solved
 // independently per layer pair.
 //
 // Both solver backends are measured side by side wherever the MIP runs, via
-// HorizontalOrderBackendTestHook.h forcing HorizontalOrderSolver::solve()
+// HorizontalOrderBackendTestHook.h forcing orderHyperedges()
 // onto one backend at a time (HiGHS is always available; Gurobi only if this
 // build has it AND a valid license is usable on this machine right now --
 // checked once up front, and the Gurobi columns are reported as N/A if not).
@@ -357,7 +357,7 @@ static StressResult runStress(const StressConfig& cfg) {
     ResultsGraph g_highs = generateTwoLayer(
         cfg.n, cfg.n, cfg.e, 1, max_src, 1, max_src, RNG_SEED);
     g_highs.assignXCoordinates();
-    setHorizontalOrderBackendOverrideForTesting(ILPBackendOverride::kForceHighs);
+    setHorizontalOrderBackendOverrideForTesting(MIPBackendOverride::kForceHighs);
     auto t0 = std::chrono::high_resolution_clock::now();
     g_highs.orderHyperedges(0);
     auto t1 = std::chrono::high_resolution_clock::now();
@@ -373,7 +373,7 @@ static StressResult runStress(const StressConfig& cfg) {
         ResultsGraph g_gurobi = generateTwoLayer(
             cfg.n, cfg.n, cfg.e, 1, max_src, 1, max_src, RNG_SEED);
         g_gurobi.assignXCoordinates();
-        setHorizontalOrderBackendOverrideForTesting(ILPBackendOverride::kForceGurobi);
+        setHorizontalOrderBackendOverrideForTesting(MIPBackendOverride::kForceGurobi);
         auto t2 = std::chrono::high_resolution_clock::now();
         g_gurobi.orderHyperedges(0);
         auto t3 = std::chrono::high_resolution_clock::now();
@@ -416,7 +416,7 @@ static CompResult runComparison(const CompConfig& cfg) {
     ResultsGraph g_highs = generateTwoLayer(
         cfg.n, cfg.n, cfg.e, 1, max_src, 1, max_src, RNG_SEED);
     g_highs.assignXCoordinates();
-    setHorizontalOrderBackendOverrideForTesting(ILPBackendOverride::kForceHighs);
+    setHorizontalOrderBackendOverrideForTesting(MIPBackendOverride::kForceHighs);
     auto t0 = std::chrono::high_resolution_clock::now();
     g_highs.orderHyperedges(0);
     auto t1 = std::chrono::high_resolution_clock::now();
@@ -429,7 +429,7 @@ static CompResult runComparison(const CompConfig& cfg) {
         ResultsGraph g_gurobi = generateTwoLayer(
             cfg.n, cfg.n, cfg.e, 1, max_src, 1, max_src, RNG_SEED);
         g_gurobi.assignXCoordinates();
-        setHorizontalOrderBackendOverrideForTesting(ILPBackendOverride::kForceGurobi);
+        setHorizontalOrderBackendOverrideForTesting(MIPBackendOverride::kForceGurobi);
         auto t2 = std::chrono::high_resolution_clock::now();
         g_gurobi.orderHyperedges(0);
         auto t3 = std::chrono::high_resolution_clock::now();
@@ -768,6 +768,10 @@ int main(int argc, char* argv[]) {
         if (a == "--scope-only") scope_only = true;
         else { std::cerr << "ERROR: unknown option " << a << "\n"; return 1; }
     }
+
+    // This tool measures the MIP alone, as it always has: the heuristic
+    // warm start has its own tool (horizontalOrderWarmStartResults.cpp).
+    setHorizontalOrderPipelineForTesting(HorizontalOrderPipeline::kMipOnly);
 
     std::cout << "Horizontal Order MIP — Efficiency Measurements\n";
     std::cout << "RNG seed: " << RNG_SEED << "\n";

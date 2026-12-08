@@ -1,5 +1,5 @@
 #include "GraphicalHypergraph.h"
-#include "PortAssignmentILP.h"
+#include "PortAssignmentMIP.h"
 #include <gtest/gtest.h>
 
 #include <random>
@@ -7,7 +7,7 @@
 #include <vector>
 
 // ============================================================================
-// The port-assignment ILP (portAssignmentILP.cpp): whatever it does to a
+// The port-assignment MIP (portAssignmentMIP.cpp): whatever it does to a
 // drawing, the guarantees it promises must hold. Checked on random layered
 // graphs with long connections (so with dummy chains), laid out by the whole
 // pipeline.
@@ -15,9 +15,9 @@
 
 namespace hypergraph_logic {
     namespace graphicalhypergraph_tests {
-        namespace port_assignment_ilp_tests {
+        namespace port_assignment_mip_tests {
 
-            namespace ilp = port_assignment_ilp;
+            namespace pa_mip = port_assignment_mip;
 
             class TestGraph : public GraphicalHypergraph {
             public:
@@ -63,20 +63,20 @@ namespace hypergraph_logic {
                 }
             }
 
-            TEST(PortAssignmentILP, KeepsEveryGuaranteeOnRandomGraphs) {
+            TEST(PortAssignmentMIP, KeepsEveryGuaranteeOnRandomGraphs) {
                 for (unsigned seed = 1; seed <= 12; ++seed) {
-                    TestGraph g("ilp_random_" + std::to_string(seed));
+                    TestGraph g("mip_random_" + std::to_string(seed));
                     buildRandom(g, seed);
                     g.computeLayout();
-                    const ilp::Report& report = ilp::lastReport();
+                    const pa_mip::Report& report = pa_mip::lastReport();
                     SCOPED_TRACE("seed " + std::to_string(seed) + ": " + report.outcome);
                     ASSERT_TRUE(report.ran);
 
                     if (report.accepted) {
-                        EXPECT_LT(report.ilp.objective, report.greedy.objective);
-                        EXPECT_EQ(report.ilp.chain_jogs, 0) << "dummy chains are rigid and straight";
-                        EXPECT_LE(report.ilp.box_overlaps, report.greedy.box_overlaps);
-                        EXPECT_EQ(report.ilp.crowded_sides, 0) << "ports keep half their even spacing apart";
+                        EXPECT_LT(report.mip.objective, report.greedy.objective);
+                        EXPECT_EQ(report.mip.chain_jogs, 0) << "dummy chains are rigid and straight";
+                        EXPECT_LE(report.mip.box_overlaps, report.greedy.box_overlaps);
+                        EXPECT_EQ(report.mip.crowded_sides, 0) << "ports keep half their even spacing apart";
                     }
 
                     const double block_sep = g.getLayoutSettings().block_sep;
@@ -111,8 +111,8 @@ namespace hypergraph_logic {
             // aligned and no jog can be removed. Brandes-Köpf's symmetric
             // drawing (d and e between the sources) must not be traded for
             // alignments under a and b.
-            TEST(PortAssignmentILP, KeepsAMultiPortHyperedgeSymmetric) {
-                TestGraph g("ilp_symmetric_fork");
+            TEST(PortAssignmentMIP, KeepsAMultiPortHyperedgeSymmetric) {
+                TestGraph g("mip_symmetric_fork");
                 auto a = g.createNode("a", 0, 0, nullptr);
                 auto b = g.createNode("b", 0, 1, nullptr);
                 auto c = g.createNode("c", 0, 2, nullptr);
@@ -122,10 +122,10 @@ namespace hypergraph_logic {
                 g.addSourceToEdge(edge, b);
                 g.addSourceToEdge(edge, c);
                 g.addTargetToEdge(edge, e_node);
-                ilp::setKeepGreedyLayout(true);
+                pa_mip::setKeepGreedyLayout(true);
                 g.computeLayout();
-                ilp::setKeepGreedyLayout(false);
-                const ilp::Report& report = ilp::lastReport();
+                pa_mip::setKeepGreedyLayout(false);
+                const pa_mip::Report& report = pa_mip::lastReport();
                 ASSERT_TRUE(report.ran);
                 const double xd = g.nodeLayout().at(d.get()).x, xe = g.nodeLayout().at(e_node.get()).x;
                 const double xa = g.nodeLayout().at(a.get()).x, xb = g.nodeLayout().at(b.get()).x, xc = g.nodeLayout().at(c.get()).x;
@@ -143,9 +143,9 @@ namespace hypergraph_logic {
             // the fork's extremes (s2 and the wide s4), not from under s3, the
             // median Brandes-Köpf picks. In the greedy drawing and in the
             // final one.
-            TEST(PortAssignmentILP, PutsADummyStemUnderTheMiddleOfItsFork) {
-                for (const bool with_ilp : { false, true }) {
-                    TestGraph g(std::string("ilp_fork_stem_") + (with_ilp ? "ilp" : "greedy"));
+            TEST(PortAssignmentMIP, PutsADummyStemUnderTheMiddleOfItsFork) {
+                for (const bool with_mip : { false, true }) {
+                    TestGraph g(std::string("mip_fork_stem_") + (with_mip ? "mip" : "greedy"));
                     NodeAttributes wide("s4");
                     wide.width = 400.0;
                     auto s1 = g.createNode("s1", 0, 0, nullptr);
@@ -161,10 +161,10 @@ namespace hypergraph_logic {
                     // Below the dummy, the line joins m's on a bar down to t: the
                     // chain lining up with t there would remove no jog.
                     g.addSourceToEdge(edge, m);
-                    ilp::setEnabled(with_ilp);
+                    pa_mip::setEnabled(with_mip);
                     g.computeLayout();
-                    ilp::setEnabled(true);
-                    SCOPED_TRACE(with_ilp ? "with the ILP" : "greedy");
+                    pa_mip::setEnabled(true);
+                    SCOPED_TRACE(with_mip ? "with the MIP" : "greedy");
 
                     Node* stem = nullptr;
                     for (const auto& n : g.getLayers().at(1).nodes)
@@ -182,27 +182,27 @@ namespace hypergraph_logic {
                 }
             }
 
-            TEST(PortAssignmentILP, SwitchedOffLeavesTheGreedyDrawing) {
-                TestGraph g("ilp_off");
+            TEST(PortAssignmentMIP, SwitchedOffLeavesTheGreedyDrawing) {
+                TestGraph g("mip_off");
                 buildRandom(g, 3);
-                ilp::setEnabled(false);
+                pa_mip::setEnabled(false);
                 g.computeLayout();
-                ilp::setEnabled(true);
-                EXPECT_FALSE(ilp::lastReport().ran);
-                EXPECT_FALSE(ilp::lastReport().accepted);
+                pa_mip::setEnabled(true);
+                EXPECT_FALSE(pa_mip::lastReport().ran);
+                EXPECT_FALSE(pa_mip::lastReport().accepted);
             }
 
-            TEST(PortAssignmentILP, KeepsTheGreedyDrawingOnRequest) {
-                TestGraph g("ilp_keep");
+            TEST(PortAssignmentMIP, KeepsTheGreedyDrawingOnRequest) {
+                TestGraph g("mip_keep");
                 buildRandom(g, 5);
-                ilp::setKeepGreedyLayout(true);
+                pa_mip::setKeepGreedyLayout(true);
                 g.computeLayout();
-                ilp::setKeepGreedyLayout(false);
-                const ilp::Report& report = ilp::lastReport();
+                pa_mip::setKeepGreedyLayout(false);
+                const pa_mip::Report& report = pa_mip::lastReport();
                 ASSERT_TRUE(report.ran);
                 EXPECT_EQ(report.greedy_layout.size(), g.nodeLayout().size());
             }
 
-        } // namespace port_assignment_ilp_tests
+        } // namespace port_assignment_mip_tests
     } // namespace graphicalhypergraph_tests
 } // namespace hypergraph_logic

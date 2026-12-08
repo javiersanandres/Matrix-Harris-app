@@ -99,7 +99,7 @@ namespace sifting_internal {
 	// crossing-reduction pass over a range of layers [start_layer, end_layer].
 	struct GlobalSifter {
 		// order: run the Efficient Barycenter pass after building the block order. Only the
-		// global minimization (minimizeCrossingsILP) asks for it; every other call keeps the
+		// global minimization (minimizeCrossingsMIP) asks for it; every other call keeps the
 		// current orders as its starting point.
 		// moved: the nodes the user just moved sideways, if any (see buildBlockOrder).
 		// group: the only nodes sifted, empty for all of them. It must be closed (whole
@@ -188,17 +188,17 @@ namespace sifting_internal {
 		// hand, so only the global minimization asks for it.
 		void runSifting(int sifting_rounds, bool stability = true, bool reorder_chains = false);
 
-		// Solve an ILP to minimize crossings, the chains' lines included, keeping every
-		// chain together (the model is at the top of minimizeCrossingsILP.cpp). Leaves
+		// Solve a MIP to minimize crossings, the chains' lines included, keeping every
+		// chain together (the model is at the top of minimizeCrossingsMIP.cpp). Leaves
 		// the order in S_.g1_layers (see writeBackFromG1Order) and returns its crossing
 		// count, or -1 when the model is too big or no solution was found.
-		int runCrossingILP(double time_budget_seconds);
+		int runCrossingMIP(double time_budget_seconds);
 
 		// Commit the block ordering back to LayerData::nodes for every layer
 		// in [start_layer_, end_layer_].
 		void writeBack();
 
-		// Counterpart to writeBack() for the ILP path in runCrossingILP():
+		// Counterpart to writeBack() for the MIP path in runCrossingMIP():
 		// commits the node order left in S_.g1_layers back to LayerData::nodes
 		// for every real (even-keyed) row.
 		void writeBackFromG1Order();

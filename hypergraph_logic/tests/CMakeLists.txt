@@ -12,7 +12,7 @@ add_executable(hypergraph_logic_tests
     test_minimize_crossings_hypergraph.cpp 
     test_horizontal_coordinates.cpp
     test_port_assignment.cpp
-    test_port_assignment_ilp.cpp
+    test_port_assignment_mip.cpp
     test_port_assignment_rules.cpp
     test_horizontal_order.cpp
     test_graphicalhypergraph_persistence.cpp
@@ -21,6 +21,7 @@ add_executable(hypergraph_logic_tests
     test_operation_feasibility.cpp
     test_highs_outcome.cpp
     test_gurobi_runtime.cpp
+    test_layout_time_prediction.cpp
     test_relocation_sifting.cpp
     test_line_style.cpp
     test_joint_diagrams.cpp

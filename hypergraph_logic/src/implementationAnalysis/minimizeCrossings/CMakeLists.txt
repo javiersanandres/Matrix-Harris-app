@@ -1,7 +1,7 @@
 add_executable(minimizeCrossingsResults
     minimizeCrossingsResults.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/../../minimizeCrossings.cpp
-    ${CMAKE_CURRENT_SOURCE_DIR}/../../minimizeCrossingsILP.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/../../minimizeCrossingsMIP.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/../../GurobiRuntime.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/../../Node.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/../../Hyperedge.cpp
@@ -21,7 +21,7 @@ target_compile_definitions(minimizeCrossingsResults
         GS_TEST
 )
 
-# GlobalSiftingILP.cpp (compiled directly into this executable, same as
+# GlobalSiftingMIP.cpp (compiled directly into this executable, same as
 # minimizeCrossings.cpp above) calls into HiGHS. The highs::highs target
 # already exists at this point in the build -- it's fetched once, near the
 # top level, by the same FetchContent block the "hypergraph" library links
@@ -31,6 +31,6 @@ target_link_libraries(minimizeCrossingsResults
 )
 
 # Gurobi needs nothing here: GurobiRuntime.cpp loads whatever version is
-# installed at run time, so the ILP-Gurobi column works wherever Gurobi is
+# installed at run time, so the MIP-Gurobi column works wherever Gurobi is
 # installed and licensed (and reports N/A elsewhere).
 target_link_libraries(minimizeCrossingsResults PRIVATE ${CMAKE_DL_LIBS})

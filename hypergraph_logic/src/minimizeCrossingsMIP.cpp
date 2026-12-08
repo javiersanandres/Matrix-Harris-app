@@ -1,8 +1,8 @@
 #include "GlobalSifting.h"
 #include "Highs.h"
 #include "HighsOutcome.h"
-#include "ILPBackendTestHook.h"
-#include "ILPCancellationToken.h"
+#include "MIPBackendTestHook.h"
+#include "MIPCancellationToken.h"
 #include "GurobiRuntime.h"
 
 
@@ -21,7 +21,7 @@
 
 // ==================================================================================
 // 
-// Exact ILP-based crossing minimization for the bipartite graph G1, offered as an
+// Exact MIP-based crossing minimization for the bipartite graph G1, offered as an
 // alternative to the Global Sifting heuristic in minimizeCrossings.cpp.
 //
 // Jünger, M., Lee, S., Mutzel, P., & Odenthal, P. (1997).
@@ -116,10 +116,10 @@
 // machine, Gurobi is used instead, since it's substantially faster on this
 // kind of MIP.
 //
-// Two run modes (see ILPCancellationToken.h for the public API): by default
-// ("fast"), the exact-solve attempt is capped at kILPTimeBudgetSeconds and
+// Two run modes (see MIPCancellationToken.h for the public API): by default
+// ("fast"), the exact-solve attempt is capped at kMIPTimeBudgetSeconds and
 // always falls back to the heuristic if that runs out. If
-// hypergraph_logic::beginInterruptibleILP(token) was called immediately
+// hypergraph_logic::beginInterruptibleMIP(token) was called immediately
 // before this solve, it instead runs with NO time limit, cooperatively
 // checking `token` from inside whichever backend is solving and stopping as
 // soon as it's cancelled ("slow", externally stoppable via a UI Pause
@@ -159,11 +159,11 @@ namespace sifting_internal {
 			double hi;
 		};
 
-		// The fully-assembled ILP, in a form neither solver backend needs to know
+		// The fully-assembled MIP, in a form neither solver backend needs to know
 		// was built by this file. Every column is in [0,1]; col_integrality says
 		// which are binary (kInteger) and which continuous. HiGHS takes it as is,
 		// Gurobi declares the binary ones GRB_BINARY.
-		struct ILPModel {
+		struct MIPModel {
 			std::vector<double> col_lower, col_upper, col_cost, col_guess;
 			std::vector<HighsVarType> col_integrality;
 			std::vector<SparseRow> rows;
@@ -172,9 +172,9 @@ namespace sifting_internal {
 		// What a backend hands back: whether it found something usable, and if so
 		// the column values and objective. "Usable" deliberately includes a
 		// feasible-but-not-proved-optimal solution (e.g. the time budget ran out) --
-		// runCrossingILP() only ever commits a result if it's no worse than the
+		// runCrossingMIP() only ever commits a result if it's no worse than the
 		// heuristic fallback, so a good-enough incumbent is fine to hand back.
-		struct ILPSolveResult {
+		struct MIPSolveResult {
 			bool success = false;
 			std::vector<double> col_value;
 			double objective = 0.0;
@@ -183,7 +183,7 @@ namespace sifting_internal {
 
 		// ── HiGHS backend ──────────────────────────────────────────────────────
 		// Always available; this is the code that used to live directly in
-		// runCrossingILP() before there were two backends to choose between.
+		// runCrossingMIP() before there were two backends to choose between.
 		//
 		// token == nullptr: "fast" mode, capped at time_budget_seconds.
 		// token != nullptr: "slow" mode -- time_budget_seconds is ignored
@@ -192,8 +192,8 @@ namespace sifting_internal {
 		// this call periodically, whenever its MIP solver checks its own
 		// computation limits) and asking HiGHS to stop as soon as it's been
 		// cancelled by setting data_in->user_interrupt.
-		ILPSolveResult solveWithHighs(const ILPModel& m, double time_budget_seconds, ILPCancellationToken* token) {
-			ILPSolveResult result;
+		MIPSolveResult solveWithHighs(const MIPModel& m, double time_budget_seconds, MIPCancellationToken* token) {
+			MIPSolveResult result;
 
 			HighsModel model;
 			HighsLp& lp = model.lp_;
@@ -226,15 +226,16 @@ namespace sifting_internal {
 			if (token != nullptr) {
 				// Slow mode: no time limit; ask HiGHS to call us back
 				// periodically during the MIP search so we can request a stop.
-				highs.setCallback(
-					[](int, const std::string&, const HighsCallbackDataOut*,
-						HighsCallbackDataIn* data_in, void* user_data) {
-							auto* tok = static_cast<ILPCancellationToken*>(user_data);
+				// The data types are left to HiGHS (auto): they were renamed in
+				// newer releases (HighsCallbackDataOut/In -> HighsCallbackOutput/Input).
+				const HighsCallbackFunctionType interrupt =
+					[](int, const std::string&, const auto*, auto* data_in, void* user_data) {
+							auto* tok = static_cast<MIPCancellationToken*>(user_data);
 							if (tok != nullptr && tok->isCancelled()) {
 								data_in->user_interrupt = 1;
 							}
-					},
-					static_cast<void*>(token));
+					};
+				highs.setCallback(interrupt, static_cast<void*>(token));
 				highs.startCallback(static_cast<int>(HighsCallbackType::kCallbackMipInterrupt));
 			}
 			else {
@@ -268,8 +269,8 @@ namespace sifting_internal {
 		// whether it has a currently-valid license (a license server can be
 		// unreachable, a named-user license can have expired, etc.) can only be
 		// known by asking it. So this backend fails safely: any problem, license
-		// or otherwise, comes back as an unsuccessful ILPSolveResult rather than
-		// propagating, so the caller (runCrossingILP) falls back to HiGHS
+		// or otherwise, comes back as an unsuccessful MIPSolveResult rather than
+		// propagating, so the caller (runCrossingMIP) falls back to HiGHS
 		// transparently. Running out of time with no solution is no problem of
 		// that kind (out_of_time): the caller then keeps the heuristic's order.
 
@@ -285,7 +286,7 @@ namespace sifting_internal {
 		// the token during the search instead and stops as soon as it is
 		// cancelled, keeping the best order found so far (the same pattern as
 		// the HiGHS interrupt callback above).
-		ILPSolveResult solveWithGurobi(const ILPModel& m, double time_budget_seconds, ILPCancellationToken* token) {
+		MIPSolveResult solveWithGurobi(const MIPModel& m, double time_budget_seconds, MIPCancellationToken* token) {
 			GurobiMip mip;
 			mip.lower = m.col_lower;
 			mip.upper = m.col_upper;
@@ -300,7 +301,7 @@ namespace sifting_internal {
 			else                  mip.time_limit = time_budget_seconds;
 
 			GurobiSolution solution = solveMipWithGurobi(mip);
-			ILPSolveResult result;
+			MIPSolveResult result;
 			result.out_of_time = solution.out_of_time;
 			if (!solution.success) return result;
 			result.success = true;
@@ -311,40 +312,40 @@ namespace sifting_internal {
 
 	} // namespace
 
-	// ── backend-override test hook (see ILPBackendTestHook.h) ──────────────────
+	// ── backend-override test hook (see MIPBackendTestHook.h) ──────────────────
 	//
 	// Deliberately a plain (non-atomic) variable: the hook is documented as
-	// single-threaded-only, and runCrossingILP() below always resets it to
+	// single-threaded-only, and runCrossingMIP() below always resets it to
 	// kAuto right after reading it, so it can never leak past the one call it
 	// was set for.
-	ILPBackendOverride g_ilp_backend_override = ILPBackendOverride::kAuto;
+	MIPBackendOverride g_mip_backend_override = MIPBackendOverride::kAuto;
 
-	void setILPBackendOverrideForTesting(ILPBackendOverride mode) {
-		g_ilp_backend_override = mode;
+	void setMIPBackendOverrideForTesting(MIPBackendOverride mode) {
+		g_mip_backend_override = mode;
 	}
 
 	bool isGurobiUsableForTesting() {
 		return gurobiUsable();
 	}
 
-	// ── interruptible-solve hook (see ILPCancellationToken.h) ──────────────────
+	// ── interruptible-solve hook (see MIPCancellationToken.h) ──────────────────
 	//
 	// Deliberately a plain (non-atomic) pointer: only the pointer itself needs
 	// no synchronization (it's set on one thread before the solve starts and
-	// read once, at the very start of that same solve, by runCrossingILP()
+	// read once, at the very start of that same solve, by runCrossingMIP()
 	// below, which immediately resets it to nullptr so it can never leak past
 	// the one call it was armed for).
-	ILPCancellationToken* g_active_cancel_token = nullptr;
+	MIPCancellationToken* g_active_cancel_token = nullptr;
 
-	// ── runCrossingILP ────────────────────────────────────────────────────────────
+	// ── runCrossingMIP ────────────────────────────────────────────────────────────
 
-	int GlobalSifter::runCrossingILP(double time_budget_seconds) {
+	int GlobalSifter::runCrossingMIP(double time_budget_seconds) {
 		// The hooks armed for this call apply to it alone, so they are taken before
 		// anything else: no early return below may leave them for a later call.
-		ILPBackendOverride backend = g_ilp_backend_override;
-		g_ilp_backend_override = ILPBackendOverride::kAuto;
+		MIPBackendOverride backend = g_mip_backend_override;
+		g_mip_backend_override = MIPBackendOverride::kAuto;
 
-		ILPCancellationToken* cancel_token = g_active_cancel_token;
+		MIPCancellationToken* cancel_token = g_active_cancel_token;
 		g_active_cancel_token = nullptr;
 
 		// Rows (G1 layers) in ascending order.
@@ -356,7 +357,7 @@ namespace sifting_internal {
 
 		// Node-index list per row, in CURRENT order -- i.e. whatever order
 		// S_.g1_layers already has them in (the heuristic's finished order, since
-		// Hypergraph::minimizeCrossingsILP() always calls runSifting() first on
+		// Hypergraph::minimizeCrossingsMIP() always calls runSifting() first on
 		// this same sifter). This is the reference order: u < w in every constraint
 		// below means u's CURRENT position in the row precedes w's.
 		std::vector<std::vector<int>> row_nodes(row_keys.size());
@@ -467,7 +468,7 @@ namespace sifting_internal {
 		std::vector<HighsVarType> col_integrality;
 
 		// The heuristic (runSifting(), called on this same sifter just before
-		// runCrossingILP()) has already left a genuine total order over blocks in
+		// runCrossingMIP()) has already left a genuine total order over blocks in
 		// S_.pi. Restricting that order to any single row automatically satisfies
 		// every transitivity constraint, and since it treats each chain as one
 		// atomic block with a single pi value shared across every row it spans,
@@ -697,37 +698,37 @@ namespace sifting_internal {
 		// rather than giving up, but one that runs out of time with no solution
 		// does not: HiGHS would only spend a budget of its own on the same model,
 		// and the heuristic's order stands either way. A forced backend (see
-		// ILPBackendTestHook.h) skips that auto-detect entirely, for
+		// MIPBackendTestHook.h) skips that auto-detect entirely, for
 		// benchmarking one solver in isolation; it was read, and reset, at the
 		// start of this call, so it can never apply to a later one.
-		ILPModel ilp_model;
-		ilp_model.col_lower = std::move(col_lower);
-		ilp_model.col_upper = std::move(col_upper);
-		ilp_model.col_cost = std::move(col_cost);
-		ilp_model.col_guess = std::move(col_guess);
-		ilp_model.col_integrality = std::move(col_integrality);
-		ilp_model.rows = std::move(rows);
+		MIPModel mip_model;
+		mip_model.col_lower = std::move(col_lower);
+		mip_model.col_upper = std::move(col_upper);
+		mip_model.col_cost = std::move(col_cost);
+		mip_model.col_guess = std::move(col_guess);
+		mip_model.col_integrality = std::move(col_integrality);
+		mip_model.rows = std::move(rows);
 
-		ILPSolveResult result;
+		MIPSolveResult result;
 		switch (backend) {
-		case ILPBackendOverride::kForceHighs:
-			result = solveWithHighs(ilp_model, time_budget_seconds, cancel_token);
+		case MIPBackendOverride::kForceHighs:
+			result = solveWithHighs(mip_model, time_budget_seconds, cancel_token);
 			break;
-		case ILPBackendOverride::kForceGurobi:
-			result = solveWithGurobi(ilp_model, time_budget_seconds, cancel_token);
+		case MIPBackendOverride::kForceGurobi:
+			result = solveWithGurobi(mip_model, time_budget_seconds, cancel_token);
 			// No fallback here on purpose: a caller that explicitly forced
 			// Gurobi wants to know Gurobi failed, not get a HiGHS number back
 			// mislabeled as Gurobi's.
 			break;
-		case ILPBackendOverride::kAuto:
+		case MIPBackendOverride::kAuto:
 		default:
 			if (gurobiUsable()) {
-				result = solveWithGurobi(ilp_model, time_budget_seconds, cancel_token);
+				result = solveWithGurobi(mip_model, time_budget_seconds, cancel_token);
 			}
 			// HiGHS steps in when Gurobi is not there or failed to run; not when it ran
 			// out of time, which HiGHS would only repeat with a budget of its own.
 			if (!result.success && !result.out_of_time) {
-				result = solveWithHighs(ilp_model, time_budget_seconds, cancel_token);
+				result = solveWithHighs(mip_model, time_budget_seconds, cancel_token);
 			}
 			break;
 		}
@@ -756,9 +757,9 @@ namespace sifting_internal {
 
 	// ── writeBackFromG1Order ────────────────────────────────────────────────────
 	//
-	// Counterpart to writeBack() for the ILP path: writeBack() sorts each real
+	// Counterpart to writeBack() for the MIP path: writeBack() sorts each real
 	// layer's existing LayerData::nodes vector by S_.pi[block_id]; this sorts it
-	// by the node order runCrossingILP() left in S_.g1_layers instead. Mirrors
+	// by the node order runCrossingMIP() left in S_.g1_layers instead. Mirrors
 	// writeBack()'s own iteration and in-place-sort pattern exactly -- it never
 	// rebuilds LayerData::nodes from S_.g1_nodes[.].original (that would require
 	// fabricating a new NodePtr, corrupting the existing shared_ptr refcounting),
@@ -771,7 +772,7 @@ namespace sifting_internal {
 			auto it = S_.g1_layers.find(2 * layer);
 			if (it == S_.g1_layers.end()) continue;
 
-			std::unordered_map<int, int> position; // g1 index -> position in the ILP-solved order
+			std::unordered_map<int, int> position; // g1 index -> position in the MIP-solved order
 			position.reserve(it->second.size());
 			for (int pos = 0; pos < static_cast<int>(it->second.size()); pos++)
 				position[it->second[pos]] = pos;
@@ -794,30 +795,30 @@ namespace hypergraph_logic {
 
 	using namespace sifting_internal;
 
-	// ── minimizeCrossingsILP ────────────────────────────────────────────────────
+	// ── minimizeCrossingsMIP ────────────────────────────────────────────────────
 	//
 	// Exact alternative to minimizeCrossings() for the whole graph.
 	// 
 	// Always runs the existing heuristic pipeline first as a safety net, then
-	// attempts the exact solve in one of two modes (see ILPCancellationToken.h):
-	// by default ("fast"), up to kILPTimeBudgetSeconds; or, if
-	// beginInterruptibleILP() was called immediately before this call, with no
+	// attempts the exact solve in one of two modes (see MIPCancellationToken.h):
+	// by default ("fast"), up to kMIPTimeBudgetSeconds; or, if
+	// beginInterruptibleMIP() was called immediately before this call, with no
 	// time limit at all, stoppable instead via the token passed there ("slow").
-	// Whichever result is smaller is committed to layers_: the ILP path via
+	// Whichever result is smaller is committed to layers_: the MIP path via
 	// writeBackFromG1Order(), the heuristic path via the existing block/pi-based
 	// writeBack(). A cancelled or timed-out exact solve is handled identically
 	// either way -- it just falls back to the heuristic baseline. Both keep every
 	// equivalence together (the exact model through its constraints (4)-(5), see
 	// the top of this file) and count the dummies crossing its line.
-	int Hypergraph::minimizeCrossingsILP() {
-		// The hooks armed for this call (beginInterruptibleILP, the backend override)
-		// are dropped however it ends: runCrossingILP takes them when it runs, but this
+	int Hypergraph::minimizeCrossingsMIP() {
+		// The hooks armed for this call (beginInterruptibleMIP, the backend override)
+		// are dropped however it ends: runCrossingMIP takes them when it runs, but this
 		// may return, or throw, before that, and a token left behind would outlive the
 		// dialog that owns it.
 		struct DropHooks {
 			~DropHooks() {
 				g_active_cancel_token = nullptr;
-				g_ilp_backend_override = ILPBackendOverride::kAuto;
+				g_mip_backend_override = MIPBackendOverride::kAuto;
 			}
 		} drop_hooks;
 
@@ -838,18 +839,18 @@ namespace hypergraph_logic {
 		int fallback_crossings = sifter.countCrossings();
 		if (fallback_crossings == 0) { commitSifting(); return 0; }
 
-		int ilp_crossings = sifter.runCrossingILP(kILPTimeBudgetSeconds);
-		if (ilp_crossings >= 0 && ilp_crossings <= fallback_crossings) {
+		int mip_crossings = sifter.runCrossingMIP(kMIPTimeBudgetSeconds);
+		if (mip_crossings >= 0 && mip_crossings <= fallback_crossings) {
 			sifter.writeBackFromG1Order();
 			syncEquivalenceOrder();
-			return ilp_crossings;
+			return mip_crossings;
 		}
 
 		commitSifting();
 		return fallback_crossings;
 	}
 
-	void beginInterruptibleILP(ILPCancellationToken& token) {
+	void beginInterruptibleMIP(MIPCancellationToken& token) {
 		token.reset();
 		g_active_cancel_token = &token;
 	}

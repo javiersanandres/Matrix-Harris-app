@@ -5,8 +5,8 @@
 // ============================================================================
 // HighsOutcome
 //
-// Shared by the two HiGHS backends (the crossing-minimization ILP in
-// minimizeCrossingsILP.cpp and the horizontal-order MIP in horizontalOrder.cpp)
+// Shared by the two HiGHS backends (the crossing-minimization MIP in
+// minimizeCrossingsMIP.cpp and the horizontal-order MIP in horizontalOrder.cpp)
 // to decide whether a finished Highs::run() left a solution worth using.
 //
 // Highs::run() returns HighsStatus::kWarning, not kOk, whenever the solve

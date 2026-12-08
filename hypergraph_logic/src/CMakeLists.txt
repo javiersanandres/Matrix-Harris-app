@@ -43,17 +43,18 @@ target_link_libraries(hyperedge
 
 # ============================================================================
 # HiGHS (MIT licensed MIP/LP solver) - header+source fetched, used privately
-# by GlobalSiftingILP.cpp for the exact crossing-minimization ILP. Kept
+# by GlobalSiftingMIP.cpp for the exact crossing-minimization MIP. Kept
 # separate from the Gurobi setup below: that one is an optional, license-
-# gated dependency for horizontalOrder.cpp; this one is always available and
-# free, so minimizeCrossingsILP() never needs a license to build or run.
+# gated dependency for horizontalOrderMIP.cpp; this one is always available and
+# free, so minimizeCrossingsMIP() never needs a license to build or run.
 # ============================================================================
 include(FetchContent)
 
 FetchContent_Declare(
     highs
     GIT_REPOSITORY https://github.com/ERGO-Code/HiGHS.git
-    GIT_TAG        v1.7.2   # bump if you want a newer release
+    GIT_TAG        v1.16.1  # chosen by timing 1.7.2 to 1.16.1 on the benchmarks;
+                            # 1.10 or later needed (see the time limit below)
 )
 
 # FAST_BUILD skips HiGHS' own docs/tests/extra binaries so this doesn't slow
@@ -66,10 +67,17 @@ set(FAST_BUILD ON CACHE BOOL "" FORCE)
 # Strawberry Perl's, whose libz.a is the import library of zlib1__.dll) would
 # make the app need that DLL on every user's computer.
 set(ZLIB OFF CACHE BOOL "" FORCE)
+# No shared "extras" library (HiGHS 1.11+): it would be one more DLL to ship.
+set(BUILD_SHARED_EXTRAS_LIB OFF CACHE BOOL "" FORCE)
 set(_saved_build_testing ${BUILD_TESTING})
 set(BUILD_TESTING OFF)
 FetchContent_MakeAvailable(highs)
 set(BUILD_TESTING ${_saved_build_testing})
+
+# HiGHS 1.10 or later: up to 1.9 each LP of a MIP got "time_limit = MIP
+# limit - time used", which, once negative, the option refused -- leaving the
+# LP with no limit at all (a 1 s solve of a layer of 120 bars ran for minutes).
+# test_horizontal_order's Pipeline.HighsKeepsItsTimeLimitOnAHugeLayer guards it.
 
 # ============================================================================
 # Hypergraph library
@@ -81,7 +89,7 @@ target_sources(hypergraph
         Hypergraph.cpp
         HypergraphEquivalences.cpp
         minimizeCrossings.cpp
-        minimizeCrossingsILP.cpp
+        minimizeCrossingsMIP.cpp
         GurobiRuntime.cpp
     PUBLIC
         FILE_SET HEADERS
@@ -121,7 +129,7 @@ FetchContent_MakeAvailable(json)
 # ============================================================================
 add_library(graphical_hypergraph)
 
-# portAssignment.cpp, the files of portAssignment/ and portAssignmentILP.cpp.
+# portAssignment.cpp, the files of portAssignment/ and portAssignmentMIP.cpp.
 include(${CMAKE_CURRENT_SOURCE_DIR}/portAssignment/sources.cmake)
 
 target_sources(graphical_hypergraph
@@ -133,11 +141,13 @@ target_sources(graphical_hypergraph
         GraphicalHypergraphBlocks.cpp
         GraphicalHypergraphPersistence.cpp
         JointGraphicalHypergraph.cpp
+        LayoutTimePrediction.cpp
         horizontalOrder.cpp
+        horizontalOrderMIP.cpp
     PUBLIC
         FILE_SET HEADERS
         BASE_DIRS ${CMAKE_CURRENT_SOURCE_DIR}/../include
-        FILES ../include/GraphicalHypergraph.h)
+        FILES ../include/GraphicalHypergraph.h ../include/LayoutTimePrediction.h)
 
 target_include_directories(graphical_hypergraph
     PUBLIC

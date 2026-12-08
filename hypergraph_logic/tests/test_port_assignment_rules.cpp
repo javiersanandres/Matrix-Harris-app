@@ -1,6 +1,6 @@
 #include "GraphicalHypergraph.h"
 #include "PortAssignment.h"
-#include "PortAssignmentILP.h"
+#include "PortAssignmentMIP.h"
 #include "portAssignment/PortAssignmentInternal.h"
 #include "../src/implementationAnalysis/BenchmarkInstances.h"
 #include <gtest/gtest.h>
@@ -12,7 +12,7 @@
 
 // ============================================================================
 // The rules the greedy port assignment and the integer model added for fans,
-// chain ends and recentring (see the review guide and portAssignmentILP.tex).
+// chain ends and recentring (see the review guide and portAssignmentMIP.tex).
 //
 // Two kinds of test:
 //   - on boxes placed by hand (instead of Brandes-Köpf), running only the step
@@ -25,7 +25,7 @@ namespace hypergraph_logic {
     namespace graphicalhypergraph_tests {
         namespace port_assignment_rules {
             using namespace port_assignment_internal;
-            namespace ilp = port_assignment_ilp;
+            namespace pa_mip = port_assignment_mip;
             namespace bi = benchmark_instances;
 
             constexpr double kEps = 1e-6;
@@ -121,11 +121,11 @@ namespace hypergraph_logic {
             };
 
             // Lays out the records with the whole pipeline, the model on or off.
-            static void layOut(PipelineGraph& g, const Records& r, bool with_ilp) {
+            static void layOut(PipelineGraph& g, const Records& r, bool with_mip) {
                 bi::buildFromCsvRecords(g, r);
-                ilp::setEnabled(with_ilp);
+                pa_mip::setEnabled(with_mip);
                 g.computeLayout();
-                ilp::setEnabled(true);
+                pa_mip::setEnabled(true);
             }
 
             // A fan's mirrored lines, between 'box' and 'left' and between 'box'
@@ -309,26 +309,26 @@ namespace hypergraph_logic {
             // ════════════════════════════════════════════════════════════════
 
             TEST(FanDrawing, TwoThreeAndFourChildrenStayMirrored) {
-                for (const bool with_ilp : { false, true }) {
-                    SCOPED_TRACE(with_ilp ? "greedy + model" : "greedy");
+                for (const bool with_mip : { false, true }) {
+                    SCOPED_TRACE(with_mip ? "greedy + model" : "greedy");
                     {
                         PipelineGraph g("fan_s02");
-                        layOut(g, records({ {{"a"}, {"b"}}, {{"a"}, {"c"}} }), with_ilp);
+                        layOut(g, records({ {{"a"}, {"b"}}, {{"a"}, {"c"}} }), with_mip);
                         expectMirrored(g, "a", "b", "c");
                     }
                     {
                         PipelineGraph g("fan_s03");
-                        layOut(g, records({ {{"a"}, {"b"}}, {{"a"}, {"c"}}, {{"a"}, {"d"}} }), with_ilp);
+                        layOut(g, records({ {{"a"}, {"b"}}, {{"a"}, {"c"}}, {{"a"}, {"d"}} }), with_mip);
                         expectMirrored(g, "a", "b", "d");
                     }
                     {
                         PipelineGraph g("fan_s04");
-                        layOut(g, records({ {{"a"}, {"b"}}, {{"a"}, {"c"}}, {{"a"}, {"d"}}, {{"a"}, {"e"}} }), with_ilp);
+                        layOut(g, records({ {{"a"}, {"b"}}, {{"a"}, {"c"}}, {{"a"}, {"d"}}, {{"a"}, {"e"}} }), with_mip);
                         // The model mirrors every pair. The greedy centres the box
                         // on the mean of its pairs (restoreFanSymmetry): with
                         // children unevenly spaced, the pairs miss by opposite
                         // amounts that add up to nothing.
-                        if (with_ilp) {
+                        if (with_mip) {
                             expectMirrored(g, "a", "b", "e");
                             expectMirrored(g, "a", "c", "d");
                         }
@@ -338,27 +338,27 @@ namespace hypergraph_logic {
                     }
                     {
                         PipelineGraph g("fan_s05");
-                        layOut(g, records({ {{"a"}, {"c"}}, {{"b"}, {"c"}} }), with_ilp);
+                        layOut(g, records({ {{"a"}, {"c"}}, {{"b"}, {"c"}} }), with_mip);
                         expectMirrored(g, "c", "a", "b", true); // a fan upwards
                     }
                 }
             }
 
             TEST(FanDrawing, ZigzagKeepsBothFansMirrored) {
-                for (const bool with_ilp : { false, true }) {
-                    SCOPED_TRACE(with_ilp ? "greedy + model" : "greedy");
+                for (const bool with_mip : { false, true }) {
+                    SCOPED_TRACE(with_mip ? "greedy + model" : "greedy");
                     PipelineGraph g("fan_s19");
-                    layOut(g, records({ {{"a"}, {"c"}}, {{"a"}, {"d"}}, {{"b"}, {"d"}}, {{"b"}, {"e"}} }), with_ilp);
+                    layOut(g, records({ {{"a"}, {"c"}}, {{"a"}, {"d"}}, {{"b"}, {"d"}}, {{"b"}, {"e"}} }), with_mip);
                     expectMirrored(g, "a", "c", "d");
                     expectMirrored(g, "b", "d", "e");
                 }
             }
 
             TEST(FanDrawing, SharedChildKeepsTheFanMirrored) {
-                for (const bool with_ilp : { false, true }) {
-                    SCOPED_TRACE(with_ilp ? "greedy + model" : "greedy");
+                for (const bool with_mip : { false, true }) {
+                    SCOPED_TRACE(with_mip ? "greedy + model" : "greedy");
                     PipelineGraph g("fan_s20");
-                    layOut(g, records({ {{"a"}, {"c"}}, {{"b"}, {"c"}}, {{"a"}, {"d"}}, {{"b"}, {"e"}} }), with_ilp);
+                    layOut(g, records({ {{"a"}, {"c"}}, {{"b"}, {"c"}}, {{"a"}, {"d"}}, {{"b"}, {"e"}} }), with_mip);
                     // The layer is drawn c, d, e: a fans over c and d. b's
                     // partners c and e are not consecutive, so b is no fan.
                     expectMirrored(g, "a", "c", "d");
@@ -587,7 +587,7 @@ namespace hypergraph_logic {
                 PipelineGraph g("mola_pre14_forks");
                 bi::buildFromCsvRecords(g, loadData("mola_pre14_forks.csv"));
                 g.computeLayout();
-                const ilp::Report& report = ilp::lastReport();
+                const pa_mip::Report& report = pa_mip::lastReport();
                 ASSERT_TRUE(report.ran);
                 EXPECT_EQ(report.greedy.box_overlaps, 0);
                 EXPECT_EQ(report.greedy.overlaps, 0);

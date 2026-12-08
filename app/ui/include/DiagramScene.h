@@ -461,6 +461,12 @@ namespace ui {
         // they changed.
         bool applyDiagramDefaults(const NodeDialog& dialog, bool join_last_step);
         QWidget* dialogParent() const;
+        // Runs edit, a call to an operation with the full solve budget (moving a
+        // box, an equivalence, a block), behind the "Actualizando el dibujo"
+        // dialog: from the start when its redraw is predicted to take a while
+        // (hypergraph_logic::predictedFullLayoutSeconds), otherwise only if it
+        // is still running after 0.8 s. Rethrows whatever edit threw.
+        void runFullBudgetEdit(const std::function<void()>& edit);
 
         // Convenience: get the graph from whichever editor is active.
         const hypergraph_logic::GraphicalHypergraph& currentGraph() const;

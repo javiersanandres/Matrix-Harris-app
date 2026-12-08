@@ -1396,7 +1396,7 @@ QToolButton#exportOption:checked { border: 2px solid #6366F1; background: #EEF0F
 
             if (minimize_mode_ == MinimizeMode::Fast) {
                 // Fast mode: same modal dialog as slow mode, but with a
-                // countdown from kILPTimeBudgetSeconds instead of open-ended
+                // countdown from kMIPTimeBudgetSeconds instead of open-ended
                 // text, and no "Pausar" button -- the solve is already capped
                 // to a few seconds internally, so there's nothing meaningful
                 // to cancel. Routing fast mode through the dialog too (rather
@@ -1407,18 +1407,18 @@ QToolButton#exportOption:checked { border: 2px solid #6366F1; background: #EEF0F
                 // keeps the dialog (and its spinner/countdown) responsive
                 // while it does.
                 opts.show_pausar = false;
-                opts.countdown_seconds = static_cast<int>(kILPTimeBudgetSeconds);
+                opts.countdown_seconds = static_cast<int>(kMIPTimeBudgetSeconds);
 
                 if (idx == -1) {
                     MinimizingProgressDialog::run(minimize_crossings_btn_,
-                        [this](ILPCancellationToken&) {
-                            return project_->getJointEditor().minimizeCrossings();
+                        [this](MIPCancellationToken&, const MinimizingProgressDialog::StageReporter& stage) {
+                            return project_->getJointEditor().minimizeCrossings(stage);
                         }, opts);
                 }
                 else {
                     MinimizingProgressDialog::run(minimize_crossings_btn_,
-                        [this, idx](ILPCancellationToken&) {
-                            return project_->getEditor(idx).minimizeCrossings();
+                        [this, idx](MIPCancellationToken&, const MinimizingProgressDialog::StageReporter& stage) {
+                            return project_->getEditor(idx).minimizeCrossings(stage);
                         }, opts);
                 }
             }
@@ -1432,14 +1432,14 @@ QToolButton#exportOption:checked { border: 2px solid #6366F1; background: #EEF0F
 
                 if (idx == -1) {
                     MinimizingProgressDialog::run(minimize_crossings_btn_,
-                        [this](ILPCancellationToken& token) {
-                            return project_->getJointEditor().minimizeCrossingsInterruptible(token);
+                        [this](MIPCancellationToken& token, const MinimizingProgressDialog::StageReporter& stage) {
+                            return project_->getJointEditor().minimizeCrossingsInterruptible(token, stage);
                         }, opts);
                 }
                 else {
                     MinimizingProgressDialog::run(minimize_crossings_btn_,
-                        [this, idx](ILPCancellationToken& token) {
-                            return project_->getEditor(idx).minimizeCrossingsInterruptible(token);
+                        [this, idx](MIPCancellationToken& token, const MinimizingProgressDialog::StageReporter& stage) {
+                            return project_->getEditor(idx).minimizeCrossingsInterruptible(token, stage);
                         }, opts);
                 }
             }

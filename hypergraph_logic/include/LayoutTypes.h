@@ -136,18 +136,26 @@ namespace hypergraph_logic {
 
     // How long a layout may spend in its two time-limited solvers: the order of
     // the bars in each layer gap (orderHyperedges) and the integer model that
-    // refines the ports (refinePortsWithILP). Both are improvements on what the
+    // refines the ports (refinePortsWithMIP). Both are improvements on what the
     // polynomial steps already drew, so a small edit can afford little time:
     //   - quick(): 0.35 s for the bars and 0.65 s for the ports, one second in
     //     all, for ordinary edits;
-    //   - full():  5 s for the bars (at most 1 s per layer) and 1 s for the
-    //     ports, for what reshapes the drawing (moving a box, minimising
+    //   - full():  4 s for the bars (at most 1 s of MIP per layer) and 1 s for
+    //     the ports, for what reshapes the drawing (moving a box, minimising
     //     crossings, opening a project).
     struct SolveBudget {
         double hyperedge_order_seconds;
         double port_assignment_seconds;
         static constexpr SolveBudget quick() noexcept { return { 0.35, 0.65 }; }
-        static constexpr SolveBudget full() noexcept { return { 5.0, 1.0 }; }
+        static constexpr SolveBudget full() noexcept { return { 4.0, 1.0 }; }
+    };
+
+    // The steps of computeLayout, in the order they run, for whoever shows
+    // its progress (see GraphicalHypergraph::setLayoutStageListener).
+    enum class LayoutStage {
+        PlacingBoxes,   // Brandes-Köpf: the boxes' x
+        OrderingBars,   // the order of the bars in each layer gap
+        DrawingLines,   // ports, lines and their heights
     };
 
     struct LayoutSettings {

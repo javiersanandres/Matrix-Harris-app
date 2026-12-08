@@ -1,8 +1,8 @@
 #include "GurobiRuntime.h"
 #include "GlobalSifting.h"
 #include "GraphicalHypergraph.h"
-#include "ILPBackendTestHook.h"
-#include "ILPCancellationToken.h"
+#include "MIPBackendTestHook.h"
+#include "MIPCancellationToken.h"
 #include <gtest/gtest.h>
 #include <algorithm>
 #include <string>
@@ -94,7 +94,7 @@ namespace hypergraph_logic {
             EXPECT_FALSE(solveMipWithGurobi(mip).success);
         }
 
-        // ── End to end, through the crossing ILP ──────────────────────────────
+        // ── End to end, through the crossing MIP ──────────────────────────────
 
         class LayersGraph : public GraphicalHypergraph {
         public:
@@ -103,7 +103,7 @@ namespace hypergraph_logic {
         };
 
         // Two rows of eight boxes wired as a permutation, so there are
-        // crossings for the ILP to work on.
+        // crossings for the MIP to work on.
         void buildPermutation(LayersGraph& g) {
             constexpr int N = 8;
             std::vector<NodePtr> top, bottom;
@@ -115,26 +115,26 @@ namespace hypergraph_logic {
             }
         }
 
-        TEST(GurobiRuntime, CrossingILPMatchesHighs) {
+        TEST(GurobiRuntime, CrossingMIPMatchesHighs) {
             REQUIRE_GUROBI();
             LayersGraph g("gurobi_vs_highs");
             buildPermutation(g);
             const int last = static_cast<int>(g.layers().rbegin()->first);
 
             sifting_internal::GlobalSifter with_highs(0, last, g.layers());
-            sifting_internal::setILPBackendOverrideForTesting(sifting_internal::ILPBackendOverride::kForceHighs);
-            const int highs = with_highs.runCrossingILP(60.0);
+            sifting_internal::setMIPBackendOverrideForTesting(sifting_internal::MIPBackendOverride::kForceHighs);
+            const int highs = with_highs.runCrossingMIP(60.0);
 
             sifting_internal::GlobalSifter with_gurobi(0, last, g.layers());
-            sifting_internal::setILPBackendOverrideForTesting(sifting_internal::ILPBackendOverride::kForceGurobi);
-            const int gurobi = with_gurobi.runCrossingILP(60.0);
+            sifting_internal::setMIPBackendOverrideForTesting(sifting_internal::MIPBackendOverride::kForceGurobi);
+            const int gurobi = with_gurobi.runCrossingMIP(60.0);
 
             ASSERT_GE(highs, 0);
             ASSERT_GE(gurobi, 0);
             EXPECT_EQ(gurobi, highs) << "both prove the optimum of this small instance";
         }
 
-        TEST(GurobiRuntime, CancelledCrossingILPStillReturnsItsSolution) {
+        TEST(GurobiRuntime, CancelledCrossingMIPStillReturnsItsSolution) {
             REQUIRE_GUROBI();
             LayersGraph g("paused_gurobi");
             buildPermutation(g);
@@ -142,12 +142,12 @@ namespace hypergraph_logic {
 
             // "Pausar" pressed before the search starts: Gurobi stops at its
             // first callback, keeping the warm start as its incumbent.
-            ILPCancellationToken token;
-            beginInterruptibleILP(token);
+            MIPCancellationToken token;
+            beginInterruptibleMIP(token);
             token.cancel();
-            sifting_internal::setILPBackendOverrideForTesting(sifting_internal::ILPBackendOverride::kForceGurobi);
+            sifting_internal::setMIPBackendOverrideForTesting(sifting_internal::MIPBackendOverride::kForceGurobi);
 
-            EXPECT_GE(sifter.runCrossingILP(60.0), 0) << "a stopped Gurobi run must still hand back its best solution";
+            EXPECT_GE(sifter.runCrossingMIP(60.0), 0) << "a stopped Gurobi run must still hand back its best solution";
         }
 
 #undef REQUIRE_GUROBI

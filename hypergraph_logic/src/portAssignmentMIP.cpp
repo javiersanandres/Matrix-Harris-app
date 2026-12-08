@@ -1,4 +1,4 @@
-#include "PortAssignmentILP.h"
+#include "PortAssignmentMIP.h"
 #include "GraphicalHypergraph.h"
 #include "MipBackend.h"
 #include "GurobiRuntime.h"
@@ -100,11 +100,11 @@
 //   + W_GAP     · Σ |(X_b - X_a) - (X̂_b - X̂_a)| / block_sep   Brandes-Köpf's gaps
 //   + W_BK      · Σ |X - X̂| / block_sep       small pull to Brandes-Köpf
 //
-// The same terms are measured on both drawings (measure()); the ILP's replaces
+// The same terms are measured on both drawings (measure()); the MIP's replaces
 // the greedy's only when its objective is lower.
 // ====================================================================================
 
-namespace hypergraph_logic::port_assignment_ilp {
+namespace hypergraph_logic::port_assignment_mip {
 
     namespace {
         std::atomic<bool> g_enabled{ true };
@@ -118,16 +118,16 @@ namespace hypergraph_logic::port_assignment_ilp {
     void setKeepGreedyLayout(bool keep) { g_keep_greedy = keep; }
     static bool keepGreedyLayout() { return g_keep_greedy; }
 
-    // The writable report, for refinePortsWithILP below.
+    // The writable report, for refinePortsWithMIP below.
     static Report& currentReport() { return g_report; }
 
-} // namespace hypergraph_logic::port_assignment_ilp
+} // namespace hypergraph_logic::port_assignment_mip
 
-namespace port_assignment_ilp_internal {
+namespace port_assignment_mip_internal {
 
     using namespace hypergraph_logic;
-    using port_assignment_ilp::LayoutTerms;
-    using port_assignment_ilp::Report;
+    using port_assignment_mip::LayoutTerms;
+    using port_assignment_mip::Report;
 
     // ── Weights ───────────────────────────────────────────────────────────────
     //
@@ -1605,7 +1605,7 @@ namespace port_assignment_ilp_internal {
     //
     // After the solve, the "both ends None" pass of placeDummyChains
     // (solveBothEndsNone). The state of every chain end is computed again on
-    // the ILP's drawing, as resolveChainEnd does it on the greedy's
+    // the MIP's drawing, as resolveChainEnd does it on the greedy's
     // (chainEndState), and a chain is only moved when both of its ends are
     // None: neither aligned nor wanting to align with its hyperedge's ports
     // across, nor in conflict with a vertical segment it shares heights with.
@@ -1875,23 +1875,23 @@ namespace port_assignment_ilp_internal {
         return moved;
     }
 
-} // namespace port_assignment_ilp_internal
+} // namespace port_assignment_mip_internal
 
 
 // ============================================================================
-// GraphicalHypergraph::refinePortsWithILP
+// GraphicalHypergraph::refinePortsWithMIP
 //
 // Builds the model on the greedy drawing in node_layout_, solves it (Gurobi
 // when it is usable, otherwise HiGHS; within the layout's
-// SolveBudget::port_assignment_seconds) and keeps the ILP's
+// SolveBudget::port_assignment_seconds) and keeps the MIP's
 // drawing only when it scores better. Fills the
-// thread's port_assignment_ilp::lastReport().
+// thread's port_assignment_mip::lastReport().
 // ============================================================================
 namespace hypergraph_logic {
-    using namespace port_assignment_ilp_internal;
+    using namespace port_assignment_mip_internal;
 
-    void GraphicalHypergraph::refinePortsWithILP(const std::unordered_map<Node*, double>& bk_x) {
-        Report& report = port_assignment_ilp::currentReport();
+    void GraphicalHypergraph::refinePortsWithMIP(const std::unordered_map<Node*, double>& bk_x) {
+        Report& report = port_assignment_mip::currentReport();
         report = Report{};
 
         // A non-finite x would make every bound and big-M of the model meaningless.
@@ -1927,8 +1927,8 @@ namespace hypergraph_logic {
             }
         }
 
-        if (!port_assignment_ilp::isEnabled()) return;
-        if (port_assignment_ilp::keepGreedyLayout()) report.greedy_layout = node_layout_;
+        if (!port_assignment_mip::isEnabled()) return;
+        if (port_assignment_mip::keepGreedyLayout()) report.greedy_layout = node_layout_;
         if (!all_finite) { report.outcome = "greedy drawing has a non-finite x"; return; }
 
         PortModel model(layers_, node_layout_, bk_x, layout_settings_.block_sep);
@@ -1972,7 +1972,7 @@ namespace hypergraph_logic {
 
         std::unordered_map<Node*, NodeLayout> solved = node_layout_;
         model.write(result.col_value, solved);
-        report.ilp_solved = model.measure(solved);
+        report.mip_solved = model.measure(solved);
         // The free chains are then moved towards their own lines (relaxFreeChains).
         // The drawing kept must itself score better than the greedy one, or the
         // greedy one stays: the moved drawing when it does, else the model's own.
@@ -1984,9 +1984,9 @@ namespace hypergraph_logic {
         const double greedy_objective = report.greedy.objective - 1e-9;
         const bool keep_relaxed = relaxed_terms.objective < greedy_objective;
         if (!keep_relaxed) report.relaxed_chains = 0;
-        report.ilp = keep_relaxed ? relaxed_terms : report.ilp_solved;
+        report.mip = keep_relaxed ? relaxed_terms : report.mip_solved;
 
-        if (report.ilp.objective >= greedy_objective) {
+        if (report.mip.objective >= greedy_objective) {
             report.outcome = "rejected: not better";
             return;
         }

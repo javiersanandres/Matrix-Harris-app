@@ -9,12 +9,18 @@
 #include <QLinearGradient>
 #include <QPainter>
 #include <QPainterPath>
+#include <QElapsedTimer>
 #include <QPushButton>
 #include <QTimer>
 #include <QVBoxLayout>
 
 #include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <cmath>
+#include <condition_variable>
+#include <mutex>
+#include <thread>
 
 using namespace hypergraph_logic;
 
@@ -107,18 +113,78 @@ namespace ui {
     } // namespace
 
     // ============================================================================
+    // Job
+    //
+    // The task on its worker thread. It belongs to run(), not to the dialog:
+    // with Options::show_after_ms the task may finish before any dialog is made.
+    // ============================================================================
+    struct MinimizingProgressDialog::Job {
+        MIPCancellationToken token;
+        // The layout step running (a LayoutStage), -1 while the crossings are
+        // still being minimised. Written by the worker, read by onFrame.
+        std::atomic<int> stage{ -1 };
+        std::atomic<bool> done{ false };
+        int crossings = 0;
+        std::exception_ptr error;
+        QElapsedTimer clock; // since the worker started
+        std::thread thread;
+
+        std::mutex mutex;
+        std::condition_variable finished;
+
+        void start(Task task) {
+            clock.start();
+            thread = std::thread([this, task = std::move(task)]() {
+                try {
+                    const StageReporter report = [this](hypergraph_logic::LayoutStage s) {
+                        stage.store(static_cast<int>(s));
+                    };
+                    crossings = task(token, report);
+                }
+                catch (...) {
+                    error = std::current_exception();
+                }
+                {
+                    std::lock_guard lock(mutex);
+                    done.store(true);
+                }
+                finished.notify_all();
+            });
+        }
+
+        // Waits up to ms for the task; true if it is done.
+        bool waitFor(int ms) {
+            std::unique_lock lock(mutex);
+            return finished.wait_for(lock, std::chrono::milliseconds(ms), [this] { return done.load(); });
+        }
+
+        ~Job() { if (thread.joinable()) thread.join(); }
+    };
+
+    // ============================================================================
     // MinimizingProgressDialog
     // ============================================================================
 
-    MinimizingProgressDialog::MinimizingProgressDialog(QWidget* parent, const Options& options)
-        : StyledDialog(Badge::Info, Tr::tr("Minimizando cruces"), parent)
+    MinimizingProgressDialog::MinimizingProgressDialog(QWidget* parent, const Options& options,
+        std::shared_ptr<Job> job)
+        : StyledDialog(Badge::Info, options.layout_update_seconds > 0.0
+            ? Tr::tr("Actualizando el dibujo") : Tr::tr("Minimizando cruces"), parent)
         , options_(options)
+        , job_(std::move(job))
     {
         setWindowModality(Qt::ApplicationModal);
         setEmblem(new BusySpinner);
 
+        const bool layout_update = options_.layout_update_seconds > 0.0;
         const bool fast = options_.countdown_seconds > 0;
-        setMessage(fast
+        const int expected = std::max(1, static_cast<int>(std::lround(options_.layout_update_seconds)));
+        setMessage(layout_update
+            ? (expected == 1
+                ? Tr::tr("Colocando de nuevo las cajas y las conexiones tras el cambio. "
+                         "En un esquema de este tamaño tarda alrededor de 1 segundo.")
+                : Tr::tr("Colocando de nuevo las cajas y las conexiones tras el cambio. "
+                         "En un esquema de este tamaño tarda alrededor de %1 segundos.").arg(expected))
+            : fast
             ? Tr::tr("Reordenando las cajas para que las conexiones se crucen lo menos "
                              "posible. Tardará %1 segundos como máximo.").arg(options_.countdown_seconds)
             : Tr::tr("Buscando el orden de las cajas con el menor número de cruces, sin "
@@ -138,7 +204,7 @@ namespace ui {
         // Its text changes while the dialog is on screen: it must not resize it.
         caption_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
         captions->addWidget(caption_, 1);
-        captions->addWidget(modeChip(fast, body));
+        if (!layout_update) captions->addWidget(modeChip(fast, body));
         column->addLayout(captions);
         setBody(body);
 
@@ -153,18 +219,49 @@ namespace ui {
         frame_timer_ = new QTimer(this);
         frame_timer_->setInterval(16);
         connect(frame_timer_, &QTimer::timeout, this, &MinimizingProgressDialog::onFrame);
-
-        connect(this, &MinimizingProgressDialog::workerFinished,
-            this, &MinimizingProgressDialog::onWorkerFinished);
+        frame_timer_->start();
 
         onFrame(); // initial caption and bar
     }
 
     void MinimizingProgressDialog::onFrame() {
-        const double t = clock_.isValid() ? clock_.elapsed() / 1000.0 : 0.0;
+        if (job_->done.load()) {
+            // The worker finished: close (once; accept() ends run()'s exec()).
+            // Not before exec() has shown the dialog (the constructor's call):
+            // accept() then would be undone by exec() showing it again.
+            if (!closing_ && isVisible()) {
+                closing_ = true;
+                frame_timer_->stop();
+                accept();
+            }
+            return;
+        }
+        const double t = job_->clock.elapsed() / 1000.0;
         const int budget = options_.countdown_seconds;
+        const int stage = job_->stage.load();
 
-        if (stopping_) {
+        if (stage >= 0) {
+            // The crossings are minimised: the drawing is being made.
+            track_->setIndeterminate(t);
+            switch (static_cast<hypergraph_logic::LayoutStage>(stage)) {
+            case hypergraph_logic::LayoutStage::PlacingBoxes:
+                caption_->setText(Tr::tr("Colocando las cajas…"));
+                break;
+            case hypergraph_logic::LayoutStage::OrderingBars:
+                caption_->setText(Tr::tr("Ordenando las conexiones…"));
+                break;
+            case hypergraph_logic::LayoutStage::DrawingLines:
+                caption_->setText(Tr::tr("Dibujando las conexiones…"));
+                break;
+            }
+        }
+        else if (options_.layout_update_seconds > 0.0) {
+            // The edit itself, before its layout starts (moving a box to
+            // another layer first reorders that layer).
+            track_->setIndeterminate(t);
+            caption_->setText(Tr::tr("Aplicando el cambio…"));
+        }
+        else if (stopping_) {
             track_->setIndeterminate(t);
             caption_->setText(Tr::tr("Deteniendo la búsqueda…"));
         }
@@ -185,48 +282,48 @@ namespace ui {
         }
     }
 
-    void MinimizingProgressDialog::startWorker(Task task) {
-        clock_.start();
-        frame_timer_->start();
-        worker_ = std::thread([this, task = std::move(task)]() {
-            try {
-                crossings_ = task(token_);
-            }
-            catch (...) {
-                worker_exception_ = std::current_exception();
-            }
-            emit workerFinished(); // queued to the GUI thread automatically
-            });
-    }
-
     void MinimizingProgressDialog::onPausarClicked() {
-        token_.cancel();
+        job_->token.cancel();
         stopping_ = true;
         pausar_btn_->setEnabled(false);
         pausar_btn_->setText(Tr::tr("Deteniendo…"));
         onFrame();
     }
 
-    void MinimizingProgressDialog::onWorkerFinished() {
-        if (worker_.joinable()) worker_.join();
-        frame_timer_->stop();
-        accept();
-    }
-
     void MinimizingProgressDialog::reject() {
-        if (worker_.joinable()) return; // still running: refuse to close
+        if (!job_->done.load()) return; // still running: refuse to close
         StyledDialog::reject();
     }
 
     int MinimizingProgressDialog::run(QWidget* anchor, Task task, Options options) {
-        QWidget* window = anchor ? anchor->window() : nullptr;
-        MinimizingProgressDialog dlg(window, options);
-        // StyledDialog sizes the dialog and centres it over the window as it is shown.
-        dlg.startWorker(std::move(task));
-        dlg.exec(); // returns once onWorkerFinished() calls accept()
+        auto job = std::make_shared<Job>();
+        job->start(std::move(task));
 
-        if (dlg.worker_exception_) std::rethrow_exception(dlg.worker_exception_);
-        return dlg.crossings_;
+        // A quick task never shows the dialog: this thread just waits for it,
+        // as it would for a direct call (no events are handled meanwhile).
+        if (options.show_after_ms <= 0 || !job->waitFor(options.show_after_ms)) {
+            QWidget* window = anchor ? anchor->window() : nullptr;
+            MinimizingProgressDialog dlg(window, options, job);
+            // StyledDialog sizes the dialog and centres it over the window as it is shown.
+            dlg.exec(); // returns once onFrame() sees the worker finished
+        }
+        job->thread.join();
+
+        if (job->error) std::rethrow_exception(job->error);
+        return job->crossings;
+    }
+
+    void MinimizingProgressDialog::runLayoutUpdate(QWidget* anchor,
+        const std::function<void(const StageReporter&)>& edit, double expected_seconds,
+        int show_after_ms) {
+        Options options;
+        options.show_after_ms = show_after_ms;
+        options.show_pausar = false;
+        options.layout_update_seconds = std::max(expected_seconds, 0.5);
+        run(anchor, [&edit](MIPCancellationToken&, const StageReporter& stage) {
+            edit(stage);
+            return 0;
+        }, options);
     }
 
 } // namespace ui

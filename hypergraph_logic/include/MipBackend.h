@@ -10,8 +10,8 @@
 // The backend-neutral shape of a mixed-integer program (columns + sparse rows)
 // and the two solvers that can run it: HiGHS, always available, and Gurobi,
 // when it is installed and licensed (see GurobiRuntime.h). Shared by the
-// horizontal-order MIP (horizontalOrder.cpp) and the port-assignment ILP
-// (portAssignmentILP.cpp), which build their models once and hand them to
+// horizontal-order MIP (horizontalOrder.cpp) and the port-assignment MIP
+// (portAssignmentMIP.cpp), which build their models once and hand them to
 // whichever backend ends up running them.
 //
 // Both backends stop at the given time limit and still return the best

@@ -101,7 +101,7 @@ namespace hypergraph_logic {
 		// Returns the total crossing count of the final ordering.
 		//
 		int minimizeCrossings() {
-			return Hypergraph::minimizeCrossingsILP();
+			return Hypergraph::minimizeCrossingsMIP();
 		}
 
 		// ── Stage 2: node x-coordinates ───────────────────────────────────────────
@@ -123,6 +123,13 @@ namespace hypergraph_logic {
 		void computeLayout(const std::set<int>& mip_layers, const SolveBudget& budget);
 		void computeLayout(const std::set<int>& mip_layers);
 		void computeLayout();
+
+		// Called as each step of computeLayout starts (see LayoutStage), from
+		// the thread running the layout; empty to stop. Copies of the graph do
+		// not keep it.
+		void setLayoutStageListener(std::function<void(LayoutStage)> listener) {
+			stage_listener_.call = std::move(listener);
+		}
 
 		// ── Layout settings ───────────────────────────────────────────────────────
 		//
@@ -412,6 +419,19 @@ namespace hypergraph_logic {
 		LayoutSettings layout_settings_;
 		// The solvers' time budget of the layout being computed (computeLayout).
 		SolveBudget solve_budget_ = SolveBudget::full();
+
+		// See setLayoutStageListener. Not copied: it belongs to whoever set it
+		// on this very graph (an editor's history copies are not shown).
+		struct StageListener {
+			std::function<void(LayoutStage)> call;
+			StageListener() = default;
+			StageListener(const StageListener&) {}
+			StageListener& operator=(const StageListener&) { return *this; }
+		};
+		StageListener stage_listener_;
+		void reportStage(LayoutStage stage) const {
+			if (stage_listener_.call) stage_listener_.call(stage);
+		}
 		BoxDefaults box_defaults_; // see getBoxDefaults
 		std::shared_ptr<const BoxSizes> box_sizes_ = std::make_shared<const BoxSizes>(); // layout_settings_.box_sizes
 
@@ -437,15 +457,18 @@ namespace hypergraph_logic {
 
 		// ── Stage 3: horizontal order of hyperedge bars ───────────────────────────
 		//
-		// Solves the MIP for the given layer to find the vertical ordering of
-		// hyperedge horizontal bars that minimises the number of crossings,
-		// within the layout's hyperedge_order_seconds (one second at most).
+		// Finds the vertical ordering of the given layer's hyperedge horizontal
+		// bars that minimises the number of crossings: a heuristic, then the MIP
+		// warm-started with it wherever the heuristic cannot prove its order
+		// optimal (see horizontalOrder.cpp), within the layout's
+		// hyperedge_order_seconds (one second of MIP at most).
 		//
 		void orderHyperedges(int layer);
 
-		// The same for several layers at once: one model per layer or a single
-		// model for all of them, whichever horizontalOrderScope() says (see
-		// HorizontalOrderBackendTestHook.h). This is what computeLayout calls.
+		// The same for several layers at once: the MIP's blocks in one model
+		// per layer or a single model for all of them, whichever
+		// horizontalOrderScope() says (see HorizontalOrderBackendTestHook.h).
+		// This is what computeLayout calls.
 		void orderHyperedges(const std::set<int>& layers);
 
 		// ── Stage 3.5: settle dummy chains before any port jog/conflict logic ─────
@@ -525,12 +548,12 @@ namespace hypergraph_logic {
 		// ── Stage 4.7: refine the greedy drawing with an integer model ────────────
 		//
 		// Last step of assignPorts. bk_x holds every node's x as Brandes-Köpf left
-		// it, before any port step moved it. The model (portAssignmentILP.cpp,
-		// see PortAssignmentILP.h) moves ports, boxes and rigid dummy chains to
+		// it, before any port step moved it. The model (portAssignmentMIP.cpp,
+		// see PortAssignmentMIP.h) moves ports, boxes and rigid dummy chains to
 		// remove jogs and overlaps, keeping ports even and boxes centred, close
 		// to Brandes-Köpf; its drawing is kept only when it scores better than the
 		// greedy one.
-		void refinePortsWithILP(const std::unordered_map<Node*, double>& bk_x);
+		void refinePortsWithMIP(const std::unordered_map<Node*, double>& bk_x);
 
 		// ── Stage 5: edge y-coordinates ───────────────────────────────────────────
 		//

@@ -6,7 +6,7 @@
 #include <unordered_map>
 
 // ============================================================================
-// PortAssignmentILP
+// PortAssignmentMIP
 //
 // The integer model that refines the greedy port assignment (portAssignment/)
 // as the very last step of GraphicalHypergraph::assignPorts. It takes the
@@ -28,16 +28,16 @@
 //   - and stay close to the Brandes-Köpf placement (its gaps and positions).
 //
 // Dummy chains move as rigid, straight units. The full model is described in
-// portAssignmentILP.cpp. The ILP's drawing replaces the greedy one only when
+// portAssignmentMIP.cpp. The MIP's drawing replaces the greedy one only when
 // it scores better on the same objective, so the result is never worse than
 // the greedy's by that measure.
 //
 // This header is the module's only interface outside GraphicalHypergraph: a
-// switch to run the layout without the ILP (to compare against the greedy)
+// switch to run the layout without the MIP (to compare against the greedy)
 // and the report of the last run on this thread.
 // ============================================================================
 
-namespace hypergraph_logic::port_assignment_ilp {
+namespace hypergraph_logic::port_assignment_mip {
 
     // The terms of the model's objective, measured on a drawing. Lower is
     // better for all but aligned_pairs.
@@ -68,13 +68,13 @@ namespace hypergraph_logic::port_assignment_ilp {
         int    box_overlaps = 0;      // neighbouring boxes closer than the block separation (or out of order)
         int    crowded_sides = 0;     // box sides with ports closer than w / (2(k + 1)) to each other or to a corner
         int    chain_jogs = 0;        // dummy chains that are not one straight line
-        double objective = 0.0;       // the weighted sum the ILP minimises
+        double objective = 0.0;       // the weighted sum the MIP minimises
 
         int jogs() const { return candidate_pairs - aligned_pairs; }
     };
 
     struct Report {
-        bool        ran = false;      // the ILP was built and handed to a solver
+        bool        ran = false;      // the MIP was built and handed to a solver
         bool        accepted = false; // its drawing replaced the greedy one
         std::string outcome;          // why it was or was not accepted
         std::string backend;          // "HiGHS" or "Gurobi"
@@ -86,8 +86,8 @@ namespace hypergraph_logic::port_assignment_ilp {
         int         relaxed_chains = 0; // free dummy chains (both ends None) moved after the solve
         int         greedy_relaxed_chains = 0; // the same pass on the greedy drawing, before the model
         LayoutTerms greedy;           // the drawing handed in
-        LayoutTerms ilp;              // the ILP's drawing (when it found one)
-        LayoutTerms ilp_solved;       // the same, before the free chains were moved
+        LayoutTerms mip;              // the MIP's drawing (when it found one)
+        LayoutTerms mip_solved;       // the same, before the free chains were moved
         // The drawing handed in, node by node: only with setKeepGreedyLayout(true).
         std::unordered_map<Node*, NodeLayout> greedy_layout;
     };
@@ -97,12 +97,12 @@ namespace hypergraph_logic::port_assignment_ilp {
     void setEnabled(bool enabled);
     bool isEnabled();
 
-    // What the last assignPorts on this thread did with the ILP.
+    // What the last assignPorts on this thread did with the MIP.
     const Report& lastReport();
 
     // Off by default. On, the report keeps a copy of the greedy drawing the
-    // ILP started from, so that a benchmark can show both drawings of one
+    // MIP started from, so that a benchmark can show both drawings of one
     // and the same layout. Process-wide.
     void setKeepGreedyLayout(bool keep);
 
-} // namespace hypergraph_logic::port_assignment_ilp
+} // namespace hypergraph_logic::port_assignment_mip

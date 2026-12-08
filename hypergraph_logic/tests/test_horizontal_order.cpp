@@ -4,9 +4,11 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <chrono>
 #include <numeric>
 #include <limits>
 #include <random>
+#include <set>
 
 namespace hypergraph_logic {
     namespace graphicalhypergraph_tests {
@@ -73,8 +75,8 @@ namespace hypergraph_logic {
 
             // ── Crossing-count helpers ────────────────────────────────────────────────
             //
-            // These mirror the acs/act logic in HorizontalOrderSolver so tests can
-            // independently verify the MIP's output.
+            // These count the crossings pair by pair, independently of the sweep in
+            // computeBarCosts, so tests can verify the pipeline's output.
 
             static double spanLo(TestGraph& g, const HyperedgePtr& e) {
                 double lo = std::numeric_limits<double>::max();
@@ -692,8 +694,8 @@ namespace hypergraph_logic {
 
             TEST(RandomLayers, OptimalWithEachBackend) {
                 using namespace horizontal_overlapping_internal;
-                std::vector<ILPBackendOverride> backends = { ILPBackendOverride::kForceHighs };
-                if (isGurobiUsableForHorizontalOrderTesting()) backends.push_back(ILPBackendOverride::kForceGurobi);
+                std::vector<MIPBackendOverride> backends = { MIPBackendOverride::kForceHighs };
+                if (isGurobiUsableForHorizontalOrderTesting()) backends.push_back(MIPBackendOverride::kForceGurobi);
 
                 int checked = 0;
                 for (unsigned seed = 1; seed <= 250; ++seed) {
@@ -723,13 +725,13 @@ namespace hypergraph_logic {
                     g.assignXCoordinates();
                     const int best = bruteForceMin(g, 0);
                     const auto initial = edges;
-                    for (ILPBackendOverride backend : backends) {
+                    for (MIPBackendOverride backend : backends) {
                         edges = initial;
                         setHorizontalOrderBackendOverrideForTesting(backend);
                         g.orderHyperedges(0);
                         EXPECT_EQ(totalCrossings(g, 0), best)
                             << "seed " << seed << ", " << initial.size() << " bars, backend "
-                            << (backend == ILPBackendOverride::kForceHighs ? "HiGHS" : "Gurobi");
+                            << (backend == MIPBackendOverride::kForceHighs ? "HiGHS" : "Gurobi");
                     }
                     ++checked;
                 }
@@ -781,14 +783,14 @@ namespace hypergraph_logic {
                 edges = { e2, e1 };
                 EXPECT_EQ(totalCrossings(g, 0), 2);
 
-                std::vector<ILPBackendOverride> backends = { ILPBackendOverride::kForceHighs };
-                if (isGurobiUsableForHorizontalOrderTesting()) backends.push_back(ILPBackendOverride::kForceGurobi);
-                for (ILPBackendOverride backend : backends) {
+                std::vector<MIPBackendOverride> backends = { MIPBackendOverride::kForceHighs };
+                if (isGurobiUsableForHorizontalOrderTesting()) backends.push_back(MIPBackendOverride::kForceGurobi);
+                for (MIPBackendOverride backend : backends) {
                     edges = { e2, e1 }; // starting from the wrong order
                     setHorizontalOrderBackendOverrideForTesting(backend);
                     g.orderHyperedges(0);
                     EXPECT_EQ(edges.front().get(), e1.get())
-                        << (backend == ILPBackendOverride::kForceHighs ? "HiGHS" : "Gurobi");
+                        << (backend == MIPBackendOverride::kForceHighs ? "HiGHS" : "Gurobi");
                 }
             }
 
@@ -813,6 +815,330 @@ namespace hypergraph_logic {
                     g.createNode("T" + std::to_string(4 - i), src[i]->getLayer() + 1, 4 - i, src[i]);
                 runPipeline(g);
                 checkTransitivity(g, 0);
+            }
+
+            // ════════════════════════════════════════════════════════════════════════
+            // The pipeline's pieces (horizontalOrder.cpp)
+            //
+            // Random two-layer graphs whose boxes are then put at random x's on a
+            // coarse grid: many ties (nodes on span ends, spans of no width) and
+            // many cycles in the preference graph.
+            // ════════════════════════════════════════════════════════════════════════
+
+            // Builds a random layer 0 of up to max_bars bars into g and puts every
+            // node at a random x among 0, 50, ..., 250. Returns false if the layer
+            // has fewer than two bars.
+            static bool buildScrambledLayer(TestGraph& g, unsigned seed, int max_bars) {
+                std::mt19937 rng(seed);
+                const int tops = 2 + static_cast<int>(rng() % 5);
+                const int bottoms = 2 + static_cast<int>(rng() % 5);
+                std::vector<NodePtr> top, bottom;
+                for (int i = 0; i < tops; ++i) top.push_back(g.createNode("T" + std::to_string(i), 0, i, nullptr));
+                for (int j = 0; j < bottoms; ++j)
+                    bottom.push_back(g.createNode("B" + std::to_string(j), 1, j, top[rng() % tops]));
+                const int extra = 4 + static_cast<int>(rng() % 20);
+                for (int k = 0; k < extra; ++k) {
+                    try {
+                        const std::vector<HyperedgePtr> edges = g.layers().at(0).outgoing_edges;
+                        const HyperedgePtr e = edges[rng() % edges.size()];
+                        switch (rng() % 3) {
+                        case 0: { const NodePtr s = top[rng() % tops]; if (!e->containsSource(s)) g.addSourceToEdge(e, s); break; }
+                        case 1: { const NodePtr t = bottom[rng() % bottoms]; if (!e->containsTarget(t)) g.addTargetToEdge(e, t); break; }
+                        default: g.addConnection(top[rng() % tops], bottom[rng() % bottoms]); break;
+                        }
+                    }
+                    catch (const std::exception&) {} // an operation the graph refuses: skip it
+                }
+                const auto& edges = g.layers().at(0).outgoing_edges;
+                if (edges.size() < 2 || static_cast<int>(edges.size()) > max_bars) return false;
+                g.assignXCoordinates();
+                // In creation order: walking nodeLayout() (keyed by address) would
+                // give the boxes different x's from run to run.
+                for (const NodePtr& n : g.getAllNodes())
+                    g.nodeLayout().at(n.get()).x = 50.0 * static_cast<double>(rng() % 6);
+                return true;
+            }
+
+            // The fewest crossings of any order, from the cost table.
+            static long long bruteForceCost(const horizontal_overlapping_internal::BarCosts& costs) {
+                std::vector<int> perm(costs.n);
+                std::iota(perm.begin(), perm.end(), 0);
+                long long best = std::numeric_limits<long long>::max();
+                do best = std::min(best, horizontal_overlapping_internal::orderCost(costs, perm));
+                while (std::next_permutation(perm.begin(), perm.end()));
+                return best;
+            }
+
+            // Puts the default pipeline back whatever a test leaves.
+            struct PipelineGuard {
+                ~PipelineGuard() {
+                    horizontal_overlapping_internal::setHorizontalOrderPipelineForTesting(
+                        horizontal_overlapping_internal::HorizontalOrderPipeline::kHeuristicThenMip);
+                }
+            };
+
+            // The sweep gives every pair the crossings the pair-by-pair count gives,
+            // ties on span ends included.
+            TEST(BarCosts, SweepMatchesPairByPairCount) {
+                using namespace horizontal_overlapping_internal;
+                int checked = 0;
+                for (unsigned seed = 1; seed <= 300; ++seed) {
+                    TestGraph g("costs_" + std::to_string(seed));
+                    if (!buildScrambledLayer(g, seed, 1000)) continue;
+                    const auto& edges = g.layers().at(0).outgoing_edges;
+                    const BarCosts costs = computeBarCosts(edges, g.nodeLayout());
+                    ASSERT_EQ(costs.n, static_cast<int>(edges.size()));
+                    for (int i = 0; i < costs.n; ++i)
+                        for (int j = 0; j < costs.n; ++j) {
+                            if (i == j) continue;
+                            EXPECT_EQ(costs.at(i, j), acs(g, edges[i], edges[j]) + act(g, edges[j], edges[i]))
+                                << "seed " << seed << ", bars " << i << " above " << j;
+                        }
+                    // The cost of the current order is the independent count.
+                    std::vector<int> current(costs.n);
+                    std::iota(current.begin(), current.end(), 0);
+                    EXPECT_EQ(orderCost(costs, current), totalCrossings(g, 0)) << "seed " << seed;
+                    ++checked;
+                }
+                EXPECT_GT(checked, 200);
+            }
+
+            // On layers of up to 8 bars: the bound never exceeds the optimum, the
+            // heuristic never goes below it, a "proven" heuristic order is optimal,
+            // and the whole pipeline (each backend) and the MIP alone reach it.
+            TEST(Pipeline, OptimalAndBoundsHoldOnScrambledLayers) {
+                using namespace horizontal_overlapping_internal;
+                PipelineGuard guard;
+                std::vector<MIPBackendOverride> backends = { MIPBackendOverride::kForceHighs };
+                if (isGurobiUsableForHorizontalOrderTesting()) backends.push_back(MIPBackendOverride::kForceGurobi);
+
+                int checked = 0, cyclic = 0;
+                for (unsigned seed = 1; seed <= 600; ++seed) {
+                    TestGraph g("pipeline_" + std::to_string(seed));
+                    if (!buildScrambledLayer(g, seed, 8)) continue;
+                    auto& edges = g.layers().at(0).outgoing_edges;
+                    const auto initial = edges;
+                    const BarCosts costs = computeBarCosts(edges, g.nodeLayout());
+                    const long long best = bruteForceCost(costs);
+
+                    // Bounds and heuristic, component by component.
+                    std::vector<std::vector<int>> orders = preferenceComponents(costs);
+                    long long bound = 0;
+                    for (auto& order : orders) {
+                        const long long unavoidable = unavoidableCrossings(costs, order);
+                        const long long cycles = cycleLowerBound(costs, order);
+                        if (order.size() >= 3) ++cyclic;
+                        order = heuristicOrder(costs, order, cycles);
+                        const long long extra = orderCost(costs, order) - unavoidable;
+                        EXPECT_GE(extra, cycles) << "seed " << seed << ": the bound is above an order's cost";
+                        bound += cycles;
+                    }
+                    std::vector<int> all(costs.n);
+                    std::iota(all.begin(), all.end(), 0);
+                    EXPECT_LE(unavoidableCrossings(costs, all) + bound, best) << "seed " << seed;
+                    const std::vector<int> merged = mergeComponents(costs, orders);
+                    ASSERT_EQ(static_cast<int>(merged.size()), costs.n);
+                    EXPECT_GE(orderCost(costs, merged), best) << "seed " << seed;
+
+                    // The heuristic alone: never below the optimum; optimal whenever
+                    // it needed no MIP.
+                    setHorizontalOrderPipelineForTesting(HorizontalOrderPipeline::kHeuristicOnly);
+                    edges = initial;
+                    g.orderHyperedges(0);
+                    EXPECT_GE(totalCrossings(g, 0), best) << "seed " << seed;
+                    const HorizontalOrderStats heuristic = lastHorizontalOrderStats();
+                    if (heuristic.components == heuristic.proven_by_bound)
+                        EXPECT_EQ(totalCrossings(g, 0), best) << "seed " << seed << ": proven but not optimal";
+
+                    // Heuristic + MIP, and the MIP alone, with each backend.
+                    for (HorizontalOrderPipeline pipeline :
+                        { HorizontalOrderPipeline::kHeuristicThenMip, HorizontalOrderPipeline::kMipOnly }) {
+                        setHorizontalOrderPipelineForTesting(pipeline);
+                        for (MIPBackendOverride backend : backends) {
+                            edges = initial;
+                            setHorizontalOrderBackendOverrideForTesting(backend);
+                            g.orderHyperedges(0);
+                            EXPECT_EQ(totalCrossings(g, 0), best)
+                                << "seed " << seed << ", " << initial.size() << " bars, "
+                                << (pipeline == HorizontalOrderPipeline::kMipOnly ? "MIP only" : "heuristic + MIP")
+                                << ", backend " << (backend == MIPBackendOverride::kForceHighs ? "HiGHS" : "Gurobi");
+                            checkEdgeSetPreserved(g, 0, initial);
+                            EXPECT_EQ(lastHorizontalOrderStats().crossings_after, best);
+                        }
+                    }
+                    ++checked;
+                }
+                EXPECT_GT(checked, 300);
+                EXPECT_GT(cyclic, 10); // the scrambled x's make some cycles (see the next test for many)
+            }
+
+            // A layer of 120 bars, MIP alone with HiGHS: its model (~250,000
+            // rows) uses up the 1 s before HiGHS' first LP starts, which HiGHS
+            // 1.7.2 then ran with no time limit at all -- minutes, in the
+            // layout and in horizontalOrderWarmStartResults (patched in
+            // hypergraph_logic/src/CMakeLists.txt). It must keep to its time.
+            TEST(Pipeline, HighsKeepsItsTimeLimitOnAHugeLayer) {
+                using namespace horizontal_overlapping_internal;
+                PipelineGuard guard;
+                constexpr int n = 40, num_edges = 120;
+                TestGraph g("huge_layer");
+                std::vector<NodePtr> upper(n), lower(n);
+                for (int i = 0; i < n; ++i) upper[i] = g.createNode("U" + std::to_string(i), 0, i, nullptr);
+                for (int j = 0; j < n; ++j) lower[j] = g.createNode("L" + std::to_string(j), 0, j, nullptr);
+                // Hyperedges of 1 to 4 sources and targets, no two sharing a
+                // source-target pair (as the benchmark's generator).
+                std::mt19937 rng(42);
+                std::vector<std::set<int>> connected(n);
+                std::vector<int> pool(n);
+                std::iota(pool.begin(), pool.end(), 0);
+                int created = 0;
+                for (int attempt = 0; created < num_edges && attempt < 20000; ++attempt) {
+                    const int ns = 1 + static_cast<int>(rng() % 4);
+                    std::shuffle(pool.begin(), pool.end(), rng);
+                    std::vector<int> si(pool.begin(), pool.begin() + ns);
+                    std::set<int> forbidden;
+                    for (int u : si) forbidden.insert(connected[u].begin(), connected[u].end());
+                    std::vector<int> free_targets;
+                    for (int j = 0; j < n; ++j) if (!forbidden.count(j)) free_targets.push_back(j);
+                    if (free_targets.empty()) continue;
+                    std::shuffle(free_targets.begin(), free_targets.end(), rng);
+                    const int nt = 1 + static_cast<int>(rng() % std::min<size_t>(4, free_targets.size()));
+                    std::vector<int> ti(free_targets.begin(), free_targets.begin() + nt);
+                    for (int u : si) for (int v : ti) connected[u].insert(v);
+                    HyperedgePtr edge = g.addConnection(upper[si[0]], lower[ti[0]]);
+                    for (int i = 1; i < ns; ++i) g.addSourceToEdge(edge, upper[si[i]]);
+                    for (int j = 1; j < nt; ++j) g.addTargetToEdge(edge, lower[ti[j]]);
+                    ++created;
+                }
+                ASSERT_EQ(created, num_edges);
+
+                g.assignXCoordinates();
+                setHorizontalOrderPipelineForTesting(HorizontalOrderPipeline::kMipOnly);
+                int bars = 0;
+                const auto t0 = std::chrono::steady_clock::now();
+                for (const auto& [layer, data] : g.layers()) {
+                    if (data.outgoing_edges.size() < 2) continue;
+                    setHorizontalOrderBackendOverrideForTesting(MIPBackendOverride::kForceHighs);
+                    g.orderHyperedges(layer);
+                    bars = std::max(bars, lastHorizontalOrderStats().bars);
+                }
+                const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+                EXPECT_GE(bars, 100);
+                EXPECT_LT(seconds, 30.0) << "the 1 s MIP ran for " << seconds << " s";
+            }
+
+            // Random cost tables (any nonnegative counts) have cycles almost
+            // always: the decomposition, bound, heuristic and MIP on blocks give
+            // the optimum, as in orderLayers.
+            TEST(Pipeline, RandomCostTablesAreSolvedExactly) {
+                using namespace horizontal_overlapping_internal;
+                int cyclic = 0, proven = 0, sent = 0;
+                for (unsigned seed = 1; seed <= 400; ++seed) {
+                    std::mt19937 rng(seed);
+                    BarCosts costs;
+                    costs.n = 3 + static_cast<int>(seed % 6);
+                    costs.cost.assign(static_cast<size_t>(costs.n) * costs.n, 0);
+                    for (int a = 0; a < costs.n; ++a)
+                        for (int b = 0; b < costs.n; ++b)
+                            if (a != b) costs.at(a, b) = static_cast<int>(rng() % 6);
+                    const long long best = bruteForceCost(costs);
+
+                    std::vector<std::vector<int>> orders = preferenceComponents(costs);
+                    long long bound = 0;
+                    for (auto& order : orders) {
+                        if (order.size() < 3) continue;
+                        ++cyclic;
+                        const long long cycles = cycleLowerBound(costs, order);
+                        const long long unavoidable = unavoidableCrossings(costs, order);
+                        order = heuristicOrder(costs, order, cycles);
+                        const long long extra = orderCost(costs, order) - unavoidable;
+                        ASSERT_GE(extra, cycles) << "seed " << seed << ": the bound is above an order's cost";
+                        bound += cycles;
+                        if (extra == cycles) { ++proven; continue; }
+                        // The MIP, warm-started with the heuristic, on this block alone.
+                        ++sent;
+                        mip::Model model;
+                        LinearOrderingMIP block(costs, order);
+                        block.buildModel(model);
+                        const mip::SolveResult result = solveHorizontalOrderModel(model, 5.0, MIPBackendOverride::kForceHighs);
+                        ASSERT_TRUE(result.success) << "seed " << seed;
+                        std::vector<int> solved = block.readSolution(result.col_value);
+                        EXPECT_LE(orderCost(costs, solved), orderCost(costs, order)) << "seed " << seed;
+                        order = std::move(solved);
+                    }
+                    std::vector<int> all(costs.n);
+                    std::iota(all.begin(), all.end(), 0);
+                    EXPECT_LE(unavoidableCrossings(costs, all) + bound, best) << "seed " << seed;
+                    const std::vector<int> merged = mergeComponents(costs, orders);
+                    ASSERT_EQ(static_cast<int>(merged.size()), costs.n);
+                    EXPECT_EQ(orderCost(costs, merged), best) << "seed " << seed;
+                }
+                EXPECT_GT(cyclic, 200);
+                EXPECT_GT(proven, 0);
+                EXPECT_GT(sent, 0);
+            }
+
+            // A layer whose preference graph has no cycle is solved by the
+            // decomposition alone: no MIP runs.
+            TEST(Pipeline, AcyclicLayerNeedsNoMip) {
+                using namespace horizontal_overlapping_internal;
+                TestGraph g("acyclic");
+                NodePtr A = g.createNode("A", 0, 0, nullptr);
+                NodePtr V1 = g.createNode("V1", 0, 1, nullptr);
+                NodePtr V2 = g.createNode("V2", 0, 2, nullptr);
+                NodePtr Z = g.createNode("Z", 0, 3, nullptr);
+                NodePtr D = g.createNode("D", 1, 0, A);
+                NodePtr C = g.createNode("C", 1, 1, V1);
+                HyperedgePtr e2 = findEdge(g, A, D);
+                HyperedgePtr e1 = findEdge(g, V1, C);
+                ASSERT_TRUE(e1 && e2);
+                g.addSourceToEdge(e1, V2);
+                g.addSourceToEdge(e2, V1);
+                g.addSourceToEdge(e2, V2);
+                g.addSourceToEdge(e2, Z);
+                g.assignXCoordinates();
+                auto& nl = g.nodeLayout();
+                nl[A.get()].x = 0;    nl[V1.get()].x = 100; nl[V2.get()].x = 200; nl[Z.get()].x = 300;
+                nl[D.get()].x = 50;   nl[C.get()].x = 150;
+
+                auto& edges = g.layers().at(0).outgoing_edges;
+                edges = { e2, e1 };
+                g.orderHyperedges(0);
+                const HorizontalOrderStats& stats = lastHorizontalOrderStats();
+                EXPECT_FALSE(stats.mip_ran);
+                EXPECT_EQ(stats.components, 0);
+                EXPECT_EQ(stats.crossings_before, 2);
+                EXPECT_EQ(stats.crossings_after, 1);
+                EXPECT_EQ(edges.front().get(), e1.get());
+            }
+
+            // Bars that never cross in either order keep the order they had.
+            TEST(Pipeline, BarsFreeToGoAnywhereKeepTheirOrder) {
+                TestGraph g("disjoint");
+                std::vector<NodePtr> top, bottom;
+                for (int i = 0; i < 4; ++i) top.push_back(g.createNode("T" + std::to_string(i), 0, i, nullptr));
+                for (int i = 0; i < 4; ++i) bottom.push_back(g.createNode("B" + std::to_string(i), 1, i, top[i]));
+                g.assignXCoordinates();
+                auto& edges = g.layers().at(0).outgoing_edges;
+                ASSERT_EQ(edges.size(), 4u);
+                const std::vector<HyperedgePtr> scrambled = { edges[2], edges[0], edges[3], edges[1] };
+                edges = scrambled;
+                g.orderHyperedges(0);
+                for (size_t k = 0; k < scrambled.size(); ++k)
+                    EXPECT_EQ(edges[k].get(), scrambled[k].get()) << "position " << k;
+            }
+
+            // The heuristic is reproducible: the same layer gives the same order.
+            TEST(Pipeline, HeuristicIsDeterministic) {
+                using namespace horizontal_overlapping_internal;
+                for (unsigned seed = 1; seed <= 60; ++seed) {
+                    TestGraph g("deterministic_" + std::to_string(seed));
+                    if (!buildScrambledLayer(g, seed, 1000)) continue;
+                    const BarCosts costs = computeBarCosts(g.layers().at(0).outgoing_edges, g.nodeLayout());
+                    std::vector<int> all(costs.n);
+                    std::iota(all.begin(), all.end(), 0);
+                    EXPECT_EQ(heuristicOrder(costs, all), heuristicOrder(costs, all)) << "seed " << seed;
+                }
             }
 
         } // namespace horizontal_order
