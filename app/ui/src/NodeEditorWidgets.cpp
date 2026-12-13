@@ -2,6 +2,7 @@
 #include "Translation.h"
 #include "NodeVisuals.h"
 #include "LayoutTypes.h"
+#include "UiStyle.h"
 
 #include <QColorDialog>
 #include <QEnterEvent>
@@ -1542,8 +1543,9 @@ QScrollBar::add-page, QScrollBar::sub-page { background: none; }
         auto addText = [&](const QString& text) {
             auto* label = new QLabel;
             label->setObjectName("chipText");
+            label->setTextFormat(Qt::PlainText); // the field as typed, never as HTML
             label->setText(label->fontMetrics().elidedText(text, Qt::ElideRight, CHIP_WIDTH - 80));
-            label->setToolTip(text);
+            label->setToolTip(style::plainTip(text));
             h->addWidget(label, 1);
         };
         connect(chip, &QPushButton::clicked, this, [this, field, left] { takeField(field, left ? *left_ : *right_); });

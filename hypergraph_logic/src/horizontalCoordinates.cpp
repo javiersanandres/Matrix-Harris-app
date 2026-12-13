@@ -50,6 +50,8 @@ namespace bk_internal {
 				g_.nodes.push_back(node);
 				g_.layers[layer].push_back(id_counter);
 				g_.pos.push_back(i);
+				g_.layer_of.push_back(layer);
+				g_.width.push_back(node->getWidth());
 				node_to_g2[node] = id_counter;
 				id_counter++;
 			}
@@ -132,14 +134,11 @@ namespace bk_internal {
 	// ── computeBlockWidth ─────────────────────────────────────────────────────────
 
 	double BrandesKopf::computeBlockWidth(const G2& g, const BlockList& B, int v) {
-#ifdef BK_TEST
-		if (g.nodes[v] == nullptr) return NODE_WIDTH;
-#endif
 		// All members of a block share one x, so the block is as wide as its widest member.
-		double width = g.nodes[v]->getWidth();
+		double width = g.width[v];
 		int cur_id = B.align[v];
 		while (cur_id != v) {
-			width = std::max(width, g.nodes[cur_id]->getWidth());
+			width = std::max(width, g.width[cur_id]);
 			cur_id = B.align[cur_id];
 		}
 		return width;
@@ -227,16 +226,7 @@ namespace bk_internal {
 		x[v] = 0.0;
 		int w = v;
 		do {
-#ifdef BK_TEST
-			int layer_of_w = [&]() {
-				for (int i = 0; i < g.num_layers; ++i)
-					for (int id : g.layers[i])
-						if (id == w) return i;
-				return -1;
-				}();
-#else
-			int layer_of_w = g.nodes[w]->getLayer();
-#endif
+			int layer_of_w = g.layer_of[w];
 			if ((hdir == 1 && g.pos[w] > 0) ||
 				(hdir == -1 && g.pos[w] < static_cast<int>(g.layers[layer_of_w].size()) - 1)) {
 				int pred_pos = (hdir == 1) ? g.pos[w] - 1 : g.pos[w] + 1;
@@ -424,19 +414,19 @@ namespace bk_internal {
 			double target;
 			if (!brightenTarget(g, x, v, target)) continue;
 
-			double width_v = g.nodes[v]->getWidth();
+			double width_v = g.width[v];
 
 			double low = std::numeric_limits<double>::lowest();
 			if (i > 0) {
 				int l = nodes[i - 1];
-				double width_l = g.nodes[l]->getWidth();
+				double width_l = g.width[l];
 				low = x[l] + (width_l + width_v) * 0.5 + g.block_sep;
 			}
 
 			double high = std::numeric_limits<double>::max();
 			if (i < k - 1) {
 				int r = nodes[i + 1];
-				double width_r = g.nodes[r]->getWidth();
+				double width_r = g.width[r];
 				high = x[r] - (width_v + width_r) * 0.5 - g.block_sep;
 			}
 

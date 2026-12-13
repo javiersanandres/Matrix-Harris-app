@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <climits>
 #include <limits>
+#include <unordered_map>
 #include <unordered_set>
 #include "Text.h"
 
@@ -776,5 +777,89 @@ namespace hypergraph_logic {
 		return -1;
 	}
 
+
+
+	// ── saveLayout / restoreLayout ────────────────────────────────────────────
+
+	namespace {
+		// What a SavedLayout recognises the graph by: each box's layer (and whether
+		// it is a dummy), then each connection's sources and targets by position.
+		std::vector<int> layoutShape(const std::vector<NodePtr>& nodes, const std::vector<HyperedgePtr>& edges) {
+			std::unordered_map<const Node*, int> index;
+			std::vector<int> shape;
+			for (size_t i = 0; i < nodes.size(); ++i) {
+				index[nodes[i].get()] = static_cast<int>(i);
+				shape.push_back(2 * nodes[i]->getLayer() + (nodes[i]->isDummy() ? 1 : 0));
+			}
+			shape.push_back(-1);
+			for (const auto& e : edges) {
+				for (const auto& s : e->getSources()) shape.push_back(index.count(s.get()) ? index.at(s.get()) : -3);
+				shape.push_back(-2);
+				for (const auto& t : e->getTargets()) shape.push_back(index.count(t.get()) ? index.at(t.get()) : -3);
+				shape.push_back(-1);
+			}
+			return shape;
+		}
+	}
+
+	GraphicalHypergraph::SavedLayout GraphicalHypergraph::saveLayout() const {
+		const std::vector<NodePtr> nodes = getAllNodes();
+		const std::vector<HyperedgePtr> edges = getAllHyperedges();
+		std::unordered_map<const Hyperedge*, int> edge_index;
+		for (size_t i = 0; i < edges.size(); ++i) edge_index[edges[i].get()] = static_cast<int>(i);
+
+		SavedLayout saved;
+		saved.shape = layoutShape(nodes, edges);
+		auto savePorts = [&](const std::vector<Port>& ports) {
+			std::vector<SavedLayout::SavedPort> out;
+			for (const Port& p : ports) {
+				auto it = edge_index.find(p.edge);
+				out.push_back({ it == edge_index.end() ? -1 : it->second, p.x, p.y, p.uncertain });
+			}
+			return out;
+		};
+		for (size_t i = 0; i < nodes.size(); ++i) {
+			const NodeLayout* layout = validLayout(nodes[i].get());
+			if (!layout) continue;
+			saved.nodes.push_back({ static_cast<int>(i), layout->x,
+				savePorts(layout->source_ports), savePorts(layout->target_ports) });
+		}
+		for (size_t i = 0; i < edges.size(); ++i)
+			if (auto it = edge_layout_.find(edges[i].get()); it != edge_layout_.end())
+				saved.edges.push_back({ static_cast<int>(i), it->second });
+		for (const auto& [layer, y] : layer_layout_) saved.layers.push_back({ layer, y });
+		std::sort(saved.layers.begin(), saved.layers.end());
+		return saved;
+	}
+
+	bool GraphicalHypergraph::restoreLayout(const SavedLayout& saved) {
+		const std::vector<NodePtr> nodes = getAllNodes();
+		const std::vector<HyperedgePtr> edges = getAllHyperedges();
+		if (layoutShape(nodes, edges) != saved.shape) return false;
+		auto edgeAt = [&](int i) { return i >= 0 && i < static_cast<int>(edges.size()) ? edges[i].get() : nullptr; };
+
+		std::unordered_map<Node*, NodeLayout> node_layout;
+		for (const auto& n : saved.nodes) {
+			if (n.node < 0 || n.node >= static_cast<int>(nodes.size())) return false;
+			NodeLayout layout;
+			layout.x = n.x;
+			layout.node = nodes[n.node];
+			for (const auto& p : n.source_ports) layout.source_ports.push_back({ edgeAt(p.edge), p.x, p.y, p.uncertain });
+			for (const auto& p : n.target_ports) layout.target_ports.push_back({ edgeAt(p.edge), p.x, p.y, p.uncertain });
+			node_layout[nodes[n.node].get()] = std::move(layout);
+		}
+		std::unordered_map<Hyperedge*, double> edge_layout;
+		for (const auto& [i, height] : saved.edges)
+			if (Hyperedge* e = edgeAt(i)) edge_layout[e] = height;
+		std::unordered_map<int, double> layer_layout(saved.layers.begin(), saved.layers.end());
+
+		const bool every_box = node_layout.size() == nodes.size();
+		node_layout_ = std::move(node_layout);
+		edge_layout_ = std::move(edge_layout);
+		layer_layout_ = std::move(layer_layout);
+		shareBoxSizes();
+		if (every_box) unplaced_.clear(); // as after computeLayout
+		return true;
+	}
 
 } // namespace hypergraph_logic

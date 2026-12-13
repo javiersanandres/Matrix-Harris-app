@@ -4,6 +4,7 @@
 #include <QIcon>
 #include <QPixmap>
 #include <QString>
+#include <QTextDocument>
 
 class QMenu;
 class QWidget;
@@ -32,6 +33,20 @@ namespace ui::style {
         inline const QColor amber{ 0xF5, 0x9E, 0x0B };      // "origin" of a selection, fast mode
         inline const QColor green{ 0x2F, 0x9E, 0x6E };      // slow mode
         inline const QColor danger{ 0xE5, 0x48, 0x4D };
+    }
+
+    // A tooltip that shows text typed by the user (a box or diagram name) or read
+    // from outside (the clipboard) exactly as it is. Qt shows a tooltip as rich
+    // text whenever it looks like HTML, so a name such as "<img src=...>" would
+    // otherwise be drawn as a picture or styled text.
+    inline QString plainTip(const QString& text) {
+        return text.isEmpty() ? QString() : Qt::convertFromPlainText(text, Qt::WhiteSpaceNormal);
+    }
+
+    // A name inside a menu entry, shown as typed: a menu reads "&" as the mark of
+    // its keyboard shortcut, so "A & B" would show as "A  B" with B underlined.
+    inline QString menuName(QString text) {
+        return text.replace(QLatin1Char('&'), QStringLiteral("&&"));
     }
 
     // Every icon used by the editor chrome, drawn with QPainter so they stay

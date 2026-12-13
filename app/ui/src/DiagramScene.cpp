@@ -227,6 +227,7 @@ namespace ui {
     // ============================================================================
 
     void DiagramScene::rebuild() {
+        built_at_rollback_ = rollbackCount();
         cancelInteraction();
         // Whatever was moving or animating refers to items about to be deleted.
         stopAnimations();
@@ -528,10 +529,10 @@ namespace ui {
         }
 
         style::addMenuSection(menu, Tr::tr("Conectar"));
-        addPick(style::Icon::CurrentBelow, Tr::tr("Caja «%1» por debajo de").arg(QString::fromStdString(node->getName())),
+        addPick(style::Icon::CurrentBelow, Tr::tr("Caja «%1» por debajo de").arg(style::menuName(QString::fromStdString(node->getName()))),
             InteractionState::WaitingForSecondNode_AddConnectionParent,
             Tr::tr("Ninguna caja puede quedar por encima de esta"));
-        addPick(style::Icon::CurrentAbove, Tr::tr("Caja «%1» por encima de").arg(QString::fromStdString(node->getName())),
+        addPick(style::Icon::CurrentAbove, Tr::tr("Caja «%1» por encima de").arg(style::menuName(QString::fromStdString(node->getName()))),
             InteractionState::WaitingForSecondNode_AddConnectionChild,
             Tr::tr("Ninguna caja puede quedar por debajo de esta"));
         addPick(style::Icon::Fuse, Tr::tr("Fusionar"),
@@ -567,7 +568,7 @@ namespace ui {
                 if (!as_source && !e->containsTarget(node_ptr)) continue;
                 const QString others = names(as_source ? e->getTargets() : e->getSources());
                 const QString text = Tr::tr("Con %1 (%2)")
-                    .arg(QFontMetrics(doubtful->font()).elidedText(others, Qt::ElideRight, 260),
+                    .arg(style::menuName(QFontMetrics(doubtful->font()).elidedText(others, Qt::ElideRight, 260)),
                          as_source ? Tr::tr("abajo") : Tr::tr("arriba"));
                 QAction* a = doubtful->addAction(text);
                 a->setCheckable(true);
@@ -587,8 +588,8 @@ namespace ui {
                     if (k < 0 || k >= static_cast<std::ptrdiff_t>(members.size())) continue;
                     Node* other = members[static_cast<size_t>(k)].get();
                     QAction* a = doubtful->addAction(Tr::tr("Con «%1» (equivalencia)")
-                        .arg(QFontMetrics(doubtful->font()).elidedText(QString::fromStdString(other->getName()),
-                             Qt::ElideRight, 220)));
+                        .arg(style::menuName(QFontMetrics(doubtful->font()).elidedText(
+                             QString::fromStdString(other->getName()), Qt::ElideRight, 220))));
                     a->setCheckable(true);
                     const bool dashed = !currentGraph().isEquivalenceContinuous(node_ptr, other->shared_from_this());
                     a->setChecked(dashed);
@@ -727,8 +728,8 @@ namespace ui {
         for (const auto k : { at - 1, at + 1 }) {
             if (k < 0 || k >= static_cast<std::ptrdiff_t>(members.size())) continue;
             Node* other = members[static_cast<size_t>(k)].get();
-            const QString name = QFontMetrics(menu->font()).elidedText(QString::fromStdString(other->getName()),
-                Qt::ElideRight, 200);
+            const QString name = style::menuName(QFontMetrics(menu->font()).elidedText(
+                QString::fromStdString(other->getName()), Qt::ElideRight, 200));
             QAction* a = menu->addAction(style::icon(style::Icon::RemoveEquivalence),
                 Tr::tr("Quitar equivalencia con «%1»").arg(name),
                 [this, node, other] { onRemoveEquivalence(node, other); });
@@ -793,7 +794,8 @@ namespace ui {
             menu->setToolTipsVisible(true);
             QAction* paste = menu->addAction(style::icon(style::Icon::Paste), Tr::tr("Pegar"),
                 [this, scene_pos] { pasteAt(scene_pos); });
-            paste->setToolTip(Tr::tr("Pega aquí %1").arg(clipboard::description()));
+            // The description comes from the clipboard, which any program can fill.
+            paste->setToolTip(style::plainTip(Tr::tr("Pega aquí %1").arg(clipboard::description())));
         }
         help::addHelpButtons(menu, dialogParent());
         menu->popup(QCursor::pos());
@@ -901,8 +903,9 @@ QToolButton#rowButton:pressed { background: #E4E7FF; }
             texts->setSpacing(0);
             auto* name = new QLabel(row);
             name->setObjectName("diagramName");
+            name->setTextFormat(Qt::PlainText); // a name is shown as typed, never as HTML
             name->setText(name->fontMetrics().elidedText(d.name, Qt::ElideRight, 190));
-            name->setToolTip(d.name);
+            name->setToolTip(style::plainTip(d.name));
             texts->addWidget(name);
             auto* status = new QLabel(row);
             status->setObjectName("diagramStatus");
@@ -1378,15 +1381,33 @@ QToolButton#rowButton:pressed { background: #E4E7FF; }
     // Layout transitions
     // ============================================================================
 
-    std::unordered_map<Node*, QPointF> DiagramScene::nodeCenters() const {
-        std::unordered_map<Node*, QPointF> centers;
+    DiagramScene::NodeCenters DiagramScene::nodeCenters() const {
+        NodeCenters result;
         for (const auto& [node, item] : node_items_)
-            centers[node] = item->mapToScene(item->rect().center());
-        return centers;
+            result.centers[node] = item->mapToScene(item->rect().center());
+        for (const auto& n : currentGraph().getAllNodes()) result.order.push_back(n.get());
+        result.state = stateId();
+        result.rollbacks = rollbackCount();
+        return result;
     }
 
-    void DiagramScene::rebuildAnimated(const std::unordered_map<Node*, QPointF>& from) {
+    void DiagramScene::rebuildAnimated(const NodeCenters& before) {
         rebuild();
+
+        // A failed edit may have put a copy of the graph back (see
+        // HypergraphEditorBase::rollbackCount): its boxes are new objects, so
+        // the ones in `before` are found by position instead. With no edit done
+        // since (the same state), the copy is the graph `before` was taken
+        // from, box for box in the same order.
+        std::unordered_map<Node*, QPointF> copied;
+        const auto& nodes = currentGraph().getAllNodes();
+        if (rollbackCount() != before.rollbacks && stateId() == before.state
+            && nodes.size() == before.order.size()) {
+            for (size_t i = 0; i < nodes.size(); ++i)
+                if (const auto it = before.centers.find(before.order[i]); it != before.centers.end())
+                    copied[nodes[i].get()] = it->second;
+        }
+        const auto& from = copied.empty() ? before.centers : copied;
 
         struct Glide { NodeItem* item; QPointF offset; };
         auto glides = std::make_shared<std::vector<Glide>>();
@@ -1839,7 +1860,7 @@ QToolButton#rowButton:pressed { background: #E4E7FF; }
         if (!choice.move_diagram && !choice.move_block) return;
         style::addMenuSection(menu, Tr::tr("Mover"));
         if (choice.move_diagram) {
-            const QString name = QFontMetrics(menu->font()).elidedText(choice.diagram_name, Qt::ElideRight, 200);
+            const QString name = style::menuName(QFontMetrics(menu->font()).elidedText(choice.diagram_name, Qt::ElideRight, 200));
             QAction* a = menu->addAction(style::icon(style::Icon::Move),
                 name.isEmpty() ? Tr::tr("Mover este esquema") : Tr::tr("Mover esquema «%1»").arg(name),
                 [this, id = choice.diagram_id] { startPieceMove(id, nullptr); });
@@ -1892,13 +1913,13 @@ QToolButton#rowButton:pressed { background: #E4E7FF; }
         }
 
         if (!diagram_id.empty()) {
-            const QString name = QFontMetrics(menu->font()).elidedText(
-                QString::fromStdString(joint.getIncorporatedName(diagram_id)), Qt::ElideRight, 200);
+            const QString name = style::menuName(QFontMetrics(menu->font()).elidedText(
+                QString::fromStdString(joint.getIncorporatedName(diagram_id)), Qt::ElideRight, 200));
             QAction* a = menu->addAction(style::icon(style::Icon::TakeOut),
                 name.isEmpty() ? Tr::tr("Quitar este esquema") : Tr::tr("Quitar esquema «%1»").arg(name),
                 [this, diagram_id] { onRemoveDiagram(diagram_id); });
-            a->setToolTip(QStringLiteral("Quita del esquema conjunto todas las cajas de este esquema; "
-                                         "el esquema original no cambia"));
+            a->setToolTip(Tr::tr("Quita del esquema conjunto todas las cajas de este esquema; "
+                                 "el esquema original no cambia"));
         }
         if (diagram_id.empty() || realBoxes(block) != diagram) {
             QAction* a = menu->addAction(style::icon(style::Icon::TakeOut), Tr::tr("Quitar bloque"),
@@ -2018,7 +2039,7 @@ QToolButton#rowButton:pressed { background: #E4E7FF; }
         if (copy_diagram) {
             QString text = Tr::tr("Copiar esquema");
             if (is_joint_) {
-                const QString name = QFontMetrics(menu->font()).elidedText(diagram_name, Qt::ElideRight, 200);
+                const QString name = style::menuName(QFontMetrics(menu->font()).elidedText(diagram_name, Qt::ElideRight, 200));
                 text = name.isEmpty() ? Tr::tr("Copiar este esquema") : Tr::tr("Copiar esquema «%1»").arg(name);
             }
             QAction* a = menu->addAction(style::icon(style::Icon::Copy), text,
@@ -2407,7 +2428,20 @@ QToolButton#rowButton:pressed { background: #E4E7FF; }
     // Helpers
     // ============================================================================
 
+    std::uint64_t DiagramScene::rollbackCount() const {
+        return is_joint_ ? joint_editor_->rollbackCount() : regular_editor_->rollbackCount();
+    }
+
+    std::uint64_t DiagramScene::stateId() const {
+        return is_joint_ ? joint_editor_->stateId() : regular_editor_->stateId();
+    }
+
+    void DiagramScene::catchUpWithRollbacks() {
+        if (rollbackCount() != built_at_rollback_) rebuild();
+    }
+
     void DiagramScene::showError(const std::exception& e) {
+        catchUpWithRollbacks();
         dialogs::showError(dialogParent(), Tr::tr("No se ha podido completar la operación"),
             QString::fromStdString(e.what()));
     }

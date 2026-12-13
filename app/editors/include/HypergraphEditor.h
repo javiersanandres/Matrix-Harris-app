@@ -101,9 +101,20 @@ namespace app_logic {
 			graph_ = std::move(snapshot);
 		}
 
+		// ── rollBackTo() — required by HypergraphEditorBase ───────────────────────
+		//
+		// Makes snapshot the live graph after a failed edit, keeping the failed
+		// graph's objects alive in rolled_back_ until the next step (see
+		// HypergraphEditorBase::rollbackCount).
+		void rollBackTo(GraphicalHypergraph&& snapshot) {
+			rolled_back_.push_back(std::move(graph_));
+			graph_ = std::move(snapshot);
+		}
+
 		GraphicalHypergraph graph_;
 		std::deque<HistoryEntry<GraphicalHypergraph>> past_;
 		std::deque<HistoryEntry<GraphicalHypergraph>> future_;
+		std::vector<GraphicalHypergraph> rolled_back_; // see rollBackTo
 	};
 
 } // namespace app_logic

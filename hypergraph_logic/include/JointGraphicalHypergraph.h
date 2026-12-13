@@ -273,7 +273,8 @@ namespace hypergraph_logic {
 		// graph topology/layout and the incorporated_ids_ set.
 		// Throws std::logic_error if a live instance already exists.
 		//
-		static std::unique_ptr<JointGraphicalHypergraph> fromJSON(const nlohmann::json& j);
+		static std::unique_ptr<JointGraphicalHypergraph> fromJSON(const nlohmann::json& j,
+			const LayoutSettings& settings = {}); // see GraphicalHypergraph::fromJSON
 
 		// Convenience overload: deserializes from a JSON file at the given path.
 		// Throws std::runtime_error if the file cannot be opened or is malformed.

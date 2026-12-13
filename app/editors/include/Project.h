@@ -210,6 +210,10 @@ namespace app_logic {
 		// Updates file_path_ and resets the unsaved-changes flag.
 		// Throws std::runtime_error if the file cannot be written.
 		//
+		// The whole text is made first and written to "<path>.tmp" beside the
+		// file, which then replaces it: a save that fails at any point (a full
+		// disk, a read-only file) leaves the previous file as it was.
+		//
 		void save(const std::filesystem::path& path);
 
 		// ── save (to current path) ────────────────────────────────────────────────
@@ -234,8 +238,16 @@ namespace app_logic {
 		// in the state they were in when save() was called.
 		// Throws std::runtime_error if the file cannot be read or is malformed.
 		//
-		//static Project load(const std::filesystem::path& path);
+		// An active_index out of range (a damaged file) opens the first diagram.
 		static std::unique_ptr<Project> load(const std::filesystem::path& path);
+
+		// ── check ─────────────────────────────────────────────────────────────────
+		//
+		// Reads the file as load() does and throws what load() would throw if it
+		// cannot be opened, but builds no project: for checking a file before
+		// closing the open project (there is one joint graph at a time, so the
+		// two cannot be built side by side).
+		static void check(const std::filesystem::path& path);
 
 		// Records a change outside every history, so it counts as unsaved until
 		// the next save.

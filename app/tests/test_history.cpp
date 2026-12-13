@@ -3,10 +3,13 @@
 #include "Project.h"
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <filesystem>
 #include <fstream>
 #include <iomanip>
+#include <limits>
 #include <sstream>
+#include <utility>
 
 // ============================================================================
 // Undo/redo history
@@ -356,30 +359,60 @@ namespace app_logic {
             fs::remove(tmp);
         }
 
-        TEST(OpenProject, TheLayoutIsReadNotRecomputed) {
-            // A coordinate changed in the file must survive opening it: laying
-            // the diagram out again would put the box back where it belongs.
+        // Saves a project of two boxes side by side, moves the leftmost one by
+        // dx in the file and opens it again: where that box ends up.
+        static std::pair<double, double> openWithLeftBoxMoved(double dx, const ProjectSettings* settings = nullptr) {
             namespace fs = std::filesystem;
             const fs::path tmp = fs::temp_directory_path() / "test_open_reads_layout.json";
             {
                 Project p("P");
+                if (settings) p.setSettings(*settings);
                 p.getEditor(0).createNode("A", 0, 0, nullptr);
                 p.getEditor(0).createNode("B", 0, 1, nullptr);
                 p.save(tmp);
             }
             json j;
             { std::ifstream in(tmp); in >> j; }
-            auto& entry = j.at("diagrams").at(0).at("layout").at("node_layout").at(0);
-            const double moved_x = entry.at("x").get<double>() + 1234.5;
-            entry["x"] = moved_x;
+            json* left = nullptr;
+            for (auto& entry : j.at("diagrams").at(0).at("layout").at("node_layout"))
+                if (!left || entry.at("x").get<double>() < left->at("x").get<double>()) left = &entry;
+            const double moved_x = left->at("x").get<double>() + dx;
+            (*left)["x"] = moved_x;
             { std::ofstream out(tmp); out << j.dump(); }
 
             auto loaded = Project::load(tmp);
-            bool found = false;
+            double leftmost = std::numeric_limits<double>::max();
             for (const auto& [node, layout] : loaded->getEditor(0).getGraph().getNodeLayout())
-                found = found || layout.x == moved_x;
-            EXPECT_TRUE(found);
+                leftmost = std::min(leftmost, layout.x);
             fs::remove(tmp);
+            return { moved_x, leftmost };
+        }
+
+        TEST(OpenProject, TheLayoutIsReadNotRecomputed) {
+            // A coordinate changed in the file must survive opening it: laying
+            // the diagram out again would put the box back where it belongs.
+            // (Further left keeps the drawing rules: the boxes stay in order
+            // and apart.)
+            const auto [moved_x, leftmost] = openWithLeftBoxMoved(-1234.5);
+            EXPECT_EQ(leftmost, moved_x);
+        }
+
+        TEST(OpenProject, TheLayoutIsReadWithTheProjectsSettings) {
+            // Settings other than the usual ones: the saved drawing follows
+            // them, so it is kept as it is (not laid out again on opening).
+            ProjectSettings settings;
+            settings.layout.block_sep = 150;
+            settings.layout.layer_gap = 100;
+            const auto [moved_x, leftmost] = openWithLeftBoxMoved(-1234.5, &settings);
+            EXPECT_EQ(leftmost, moved_x);
+        }
+
+        TEST(OpenProject, ALayoutBreakingTheDrawingRulesIsLaidOutAgain) {
+            // Moved right past the other box: the row is out of order, so the
+            // diagram is drawn again and the box is back on the left.
+            const auto [moved_x, leftmost] = openWithLeftBoxMoved(+1234.5);
+            EXPECT_NE(leftmost, moved_x);
+            EXPECT_LT(leftmost, moved_x - 1000.0);
         }
 
     } // namespace history_tests

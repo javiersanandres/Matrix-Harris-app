@@ -283,6 +283,15 @@ namespace hypergraph_logic {
 		}
 	}
 
+	void Hypergraph::minimizeIfSplit(const HyperedgePtr& edge, bool include_real_sources) {
+		const auto segments = all_hyperedges_.find(edge);
+		if (segments == all_hyperedges_.end() || segments->second.empty()) return;
+		std::vector<Node*> nodes_to_minimize;
+		int min_layer = INT_MAX, max_layer = 0;
+		collectSegmentDummies(edge, nodes_to_minimize, min_layer, max_layer, include_real_sources);
+		if (!nodes_to_minimize.empty()) minimizeCrossingsForNodes(nodes_to_minimize, min_layer, max_layer);
+	}
+
 	void Hypergraph::collapseToShortLayer(const HyperedgePtr& edge, int k, std::set<int>* out_altered_layers) {
 		dissolveSegments({ edge.get() });
 		addHyperedgeToLayer(k, edge, out_altered_layers);
@@ -457,7 +466,10 @@ namespace hypergraph_logic {
 		}
 		// This removes every source of 'edge', so it dissolves the whole edge — exempt from
 		// reporting on its own; the two brand-new replacement edges below report for themselves.
-		removeSourcesFromHyperedge(edge, sources_set, false);
+		// The layers its dummies leave empty are not closed up: the two new edges cross them
+		// again, and closing them would move the boxes below up for nothing (the sources too,
+		// away from the layers read above).
+		removeSourcesFromHyperedge(edge, sources_set, false, nullptr, false);
 		LayerSpan touched;
 		touched.add(min_layer);
 		addNodeToLayer(node_layer, -1, node, &touched);
@@ -480,6 +492,9 @@ namespace hypergraph_logic {
 				settleEdgePlacement(new_edge_2, &touched, out_altered_layers);
 			}
 		}
+
+		// Everything is in place: only now are the layers still empty closed up.
+		cleanUp(&touched, out_altered_layers);
 
 		// Apply crossing minimization to the new node and all possible new dummy nodes created by splitting the edge
 		// or as a consequence of relocating the targets. We will decrease the number of sifting rounds by the purpose
@@ -630,27 +645,33 @@ namespace hypergraph_logic {
 					// Nothing to do, the connection already exists in the diagram
 					throw std::logic_error(text(LogicText::tr("Esta conexión ya existe en el esquema.")));
 				}
+				// The new edges below cross the layers this leaves empty again: they are closed
+				// up (cleanUp) only once the new edges are placed.
 				else if (remaining_sources.empty()) {
 					// Remove target from edge and create a new one that links parent and child
-					removeTargetsFromHyperedge(edge, { child.get() }, false, out_altered_layers);
+					removeTargetsFromHyperedge(edge, { child.get() }, false, out_altered_layers, false);
 				}
 				else {
 					// Remove source from edge and create a new one that links parent and child
-					removeSourcesFromHyperedge(edge, { parent.get() }, false, out_altered_layers);
+					removeSourcesFromHyperedge(edge, { parent.get() }, false, out_altered_layers, false);
 				}
 
 				auto new_edge = createHyperedge({ parent }, { child }, -1);
 				inheritLineStyle(new_edge, edge);
-				settleAndMinimizeIfSplit(new_edge, nullptr, out_altered_layers);
+				settleEdgePlacement(new_edge, nullptr, out_altered_layers);
 
+				HyperedgePtr new_edge2;
 				if (!remaining_sources.empty() && !remaining_targets.empty()) {
 					// If there are both remaining sources and targets, the previous removeSources call
 					// removed the connection between parent and remaining targets, so we reinstate it.
-					auto new_edge2 = createHyperedge({ parent }, remaining_targets, -1);
+					new_edge2 = createHyperedge({ parent }, remaining_targets, -1);
 					inheritLineStyle(new_edge2, edge);
-					settleAndMinimizeIfSplit(new_edge2, nullptr, out_altered_layers);
+					settleEdgePlacement(new_edge2, nullptr, out_altered_layers);
 				}
 
+				cleanUp(nullptr, out_altered_layers);
+				minimizeIfSplit(new_edge);
+				if (new_edge2) minimizeIfSplit(new_edge2);
 				return new_edge;
 			}
 		}
@@ -794,7 +815,8 @@ namespace hypergraph_logic {
 			// Remove the source from the affected hyperedges.
 			for (const auto& hyperedge : affected_edges) {
 				// We will relocate later, so we avoid it here. Since there is no relocation.
-				removeSourcesFromHyperedge(hyperedge, { source.get() }, false, out_altered_layers);
+				// The layers left empty are closed up once the new edges below are placed.
+				removeSourcesFromHyperedge(hyperedge, { source.get() }, false, out_altered_layers, false);
 			}
 
 			// Now, reinstate the connections from the source to the affected targets since they were removed in the previous step.
@@ -805,6 +827,7 @@ namespace hypergraph_logic {
 
 			// For each affected hyperedge, create a new hyperedge with those targets which
 			// are not present in the edge to which the source is added
+			std::vector<HyperedgePtr> new_edges;
 			for (const auto& hyperedge : affected_edges) {
 				std::vector<NodePtr> remaining_targets;
 				for (const auto& target : hyperedge->getTargets()) {
@@ -818,12 +841,15 @@ namespace hypergraph_logic {
 					// This avoids data loss since the source was removed from those hyperedges before.
 					HyperedgePtr new_edge = createHyperedge({ source }, remaining_targets, -1);
 					inheritLineStyle(new_edge, hyperedge);
-
-					// Since all dummy nodes created will be located minimizing crossings,
-					// their layers should not affect the touched range.
-					settleAndMinimizeIfSplit(new_edge, nullptr, out_altered_layers);
+					settleEdgePlacement(new_edge, nullptr, out_altered_layers);
+					new_edges.push_back(new_edge);
 				}
 			}
+
+			// Since all dummy nodes created will be located minimizing crossings,
+			// their layers should not affect the touched range.
+			cleanUp(nullptr, out_altered_layers);
+			for (const auto& new_edge : new_edges) minimizeIfSplit(new_edge);
 		}
 
 		// Remove any pre-existing connections which are now redundant.
@@ -949,7 +975,8 @@ namespace hypergraph_logic {
 			// Remove the target from all the hyperedges in which it participates as so.
 			for (const auto& hyperedge : affected_edges) {
 				// We will relocate later, so we avoid it here. Since there is no relocation.
-				removeTargetsFromHyperedge(hyperedge, { target.get() }, false, out_altered_layers);
+				// The layers left empty are closed up once the new edges below are placed.
+				removeTargetsFromHyperedge(hyperedge, { target.get() }, false, out_altered_layers, false);
 			}
 			// Now, reinstate the connections from the target parents to the target since they were removed in the previous step.
 			for (Node* s : inCreationOrder(already_linked_sources)) {
@@ -959,6 +986,7 @@ namespace hypergraph_logic {
 
 			// For each affected hyperedge, create a new hyperedge with those sources which
 			// are not present in the edge to which the target is added.
+			std::vector<HyperedgePtr> new_edges;
 			for (const auto& hyperedge : affected_edges) {
 				std::vector<NodePtr> remaining_sources;
 				for (const auto& source : hyperedge->getSources()) {
@@ -972,12 +1000,15 @@ namespace hypergraph_logic {
 					// This avoids data loss since the target was removed from those hyperedges before.
 					HyperedgePtr new_edge = createHyperedge(remaining_sources, { target }, -1);
 					inheritLineStyle(new_edge, hyperedge);
-
-					// Since all dummy nodes created will be located minimizing crossings,
-					// their layers should not affect the touched range.
-					settleAndMinimizeIfSplit(new_edge, nullptr, out_altered_layers);
+					settleEdgePlacement(new_edge, nullptr, out_altered_layers);
+					new_edges.push_back(new_edge);
 				}
 			}
+
+			// Since all dummy nodes created will be located minimizing crossings,
+			// their layers should not affect the touched range.
+			cleanUp(nullptr, out_altered_layers);
+			for (const auto& new_edge : new_edges) minimizeIfSplit(new_edge);
 		}
 
 		HyperedgePtr replacement_edge = resolveOwnRedundantTargets(edge, target, &touched, out_altered_layers);
@@ -1081,22 +1112,67 @@ namespace hypergraph_logic {
 				// to the children to avoid losing information.
 
 				// First, remove it from targets and sources. In both cases, we avoid early relocation
-				// since more updates will come after.
+				// since more updates will come after. Nor are the layers left empty closed up yet: the
+				// connections from the parents to the children below may cross them again.
 				for (const auto& [edge, _] : snapshot) {
 					if (edge->containsSource(node)) {
-						removeSourcesFromHyperedge(edge, { node.get() }, false, out_altered_layers);
+						removeSourcesFromHyperedge(edge, { node.get() }, false, out_altered_layers, false);
 					}
 
 					if (edge->containsTarget(node)) {
-						removeTargetsFromHyperedge(edge, { node.get() }, false, out_altered_layers);
+						removeTargetsFromHyperedge(edge, { node.get() }, false, out_altered_layers, false);
 					}
 				}
 
-				HyperedgePtr edge = createHyperedge(parents, children, -1);
-
-				if (!relocateAndMinimize(edge->getTargets(), out_altered_layers)) {
-					settleAndMinimizeIfSplit(edge, nullptr, out_altered_layers);
+				// Each parent takes on the children it can no longer reach another way: a child
+				// still below it through some other box (a diamond p -> v -> c, p -> w -> c) needs
+				// no connection of its own, which would only repeat what the diagram already says
+				// (a Harris matrix shows no implied connection). Parents that need the same
+				// children share one connection, as all of them did before; they are grouped in
+				// the order of `parents` and `children`, so the result does not depend on memory
+				// addresses.
+				std::vector<std::pair<std::vector<NodePtr>, std::vector<NodePtr>>> groups; // (parents, children)
+				for (const auto& p : parents) {
+					const auto below = p->getAllDescendants();
+					std::vector<NodePtr> needed;
+					for (const auto& c : children)
+						if (!below.count(c.get())) needed.push_back(c);
+					if (needed.empty()) continue;
+					auto group = std::find_if(groups.begin(), groups.end(),
+						[&](const auto& g) { return g.second == needed; });
+					if (group == groups.end()) groups.push_back({ { p }, std::move(needed) });
+					else group->first.push_back(p);
 				}
+				std::vector<HyperedgePtr> new_edges;
+				for (const auto& [group_parents, group_children] : groups)
+					new_edges.push_back(createHyperedge(group_parents, group_children, -1));
+
+				// Every new connection is placed before anything closes up a layer (the relocation
+				// below does, and so does the cleanUp after it), and the node leaves its layer.
+				for (const auto& edge : new_edges) settleEdgePlacement(edge, nullptr, out_altered_layers);
+				all_nodes_.erase(std::remove(all_nodes_.begin(), all_nodes_.end(), node), all_nodes_.end());
+				removeNodeFromLayer(node->getLayer(), node);
+
+				// Every child lost a parent, so any of them may move up. A relocation re-settles
+				// (and sifts below) the connections of the boxes it moves; the others are sifted
+				// on their own, as when they were placed.
+				std::vector<HyperedgePtr> in_place;
+				for (const auto& edge : new_edges) {
+					bool moves = false;
+					for (const auto& t : edge->getTargets()) moves = moves || resolveTargetLayer(t) != t->getLayer();
+					if (!moves) in_place.push_back(edge);
+				}
+				LayerSpan touched;
+				const bool relocated = relocateNodes(children, &touched, out_altered_layers);
+				cleanUp(&touched, out_altered_layers);
+
+				// Only now, with every layer in place, are crossings minimized.
+				if (relocated) {
+					std::vector<Node*> affected;
+					for (const auto& c : children) affected.push_back(c.get());
+					minimizeCrossings(10, touched.min, touched.max, affected);
+				}
+				for (const auto& edge : in_place) minimizeIfSplit(edge);
 			}
 		}
 
@@ -1130,7 +1206,9 @@ namespace hypergraph_logic {
 			if (edge->containsSource(parent) && edge->containsTarget(child)) {
 				auto remaining_sources = edge->getSources();
 				remaining_sources.erase(std::remove(remaining_sources.begin(), remaining_sources.end(), parent), remaining_sources.end());
-				removeTargetsFromHyperedge(edge, { child.get() }, false, out_altered_layers);
+				// With sources left, a new edge takes their connection to the child below: the
+				// layers left empty are closed up only once it is placed.
+				removeTargetsFromHyperedge(edge, { child.get() }, false, out_altered_layers, remaining_sources.empty());
 				if (remaining_sources.empty()) {
 					// The child may move up (a leaf too: its new layer is sifted, not just left
 					// where choosePositionForRelocatedNode guessed).
@@ -1140,15 +1218,13 @@ namespace hypergraph_logic {
 
 				const auto& new_edge = createHyperedge(remaining_sources, { child }, -1);
 				inheritLineStyle(new_edge, edge);
-				// The relocation re-settles new_edge (it reaches the child), so its dummies are sifted too.
+				// The relocation re-settles new_edge (it reaches the child) and closes up the layers
+				// left empty before it sifts, so its dummies are sifted too.
 				if (!relocateAndMinimize({ child }, out_altered_layers)) {
-					std::vector<Node*> nodes_to_minimize;
-					int min_layer = INT_MAX, max_layer = 0;
-					int k = settleEdgePlacementAndCollectDummies(new_edge, nodes_to_minimize, min_layer, max_layer, /*include_real_sources=*/false, nullptr, out_altered_layers);
-					if (k < 0) {
-						// The new edge is long: it has already been split above; place the new dummy nodes.
-						minimizeCrossingsForNodes(nodes_to_minimize, min_layer, max_layer);
-					}
+					settleEdgePlacement(new_edge, nullptr, out_altered_layers);
+					cleanUp(nullptr, out_altered_layers);
+					// If the new edge is long, place its new dummy nodes.
+					minimizeIfSplit(new_edge, /*include_real_sources=*/false);
 				}
 				return; // There cannot be any other edge connecting the same parent and child, so we may stop after the first one.
 			}
@@ -1165,7 +1241,7 @@ namespace hypergraph_logic {
 		return true;
 	}
 
-	void Hypergraph::removeSourcesFromHyperedge(const HyperedgePtr& original_edge, const std::unordered_set<Node*>& sources_to_remove, bool relocation, std::set<int>* out_altered_layers)
+	void Hypergraph::removeSourcesFromHyperedge(const HyperedgePtr& original_edge, const std::unordered_set<Node*>& sources_to_remove, bool relocation, std::set<int>* out_altered_layers, bool clean_up)
 	{
 		if (sources_to_remove.empty() || original_edge->isSegment()) return;
 
@@ -1196,7 +1272,7 @@ namespace hypergraph_logic {
 			}
 
 			if (relocation) relocateAndMinimize(original_edge->getTargets(), out_altered_layers);
-			cleanUp();
+			if (clean_up) cleanUp();
 			return;
 		}
 
@@ -1214,7 +1290,7 @@ namespace hypergraph_logic {
 			// The edge is now short. The targets don't update their layer, since the remaining
 			// sources are in the immediate shallower layer.
 			collapseToShortLayer(original_edge, k, out_altered_layers);
-			cleanUp();
+			if (clean_up) cleanUp();
 			return;
 		}
 
@@ -1231,6 +1307,17 @@ namespace hypergraph_logic {
 		std::unordered_set<Hyperedge*> dead_segments;
 		for (auto& [layer, seg] : segs_by_layer) {
 			size_t sources_before = seg->getSources().size();
+
+			// The links go with the ends: a dummy below records its real sources
+			// (and every dummy its dummy neighbours), and must forget the ones
+			// that leave, or it keeps a link to a box that is no longer on the line.
+			for (const auto& t : seg->getTargets()) {
+				if (!t->isDummy()) continue;
+				for (Node* s : sources_to_remove) t->removeParent(s->shared_from_this());
+				for (Node* d : dead_dummies) t->removeParent(d->shared_from_this());
+			}
+			for (Node* d : dead_dummies)
+				for (const auto& t : seg->getTargets()) d->removeChild(t);
 
 			for (Node* s : sources_to_remove)
 				seg->removeSource(s->shared_from_this());
@@ -1288,7 +1375,7 @@ namespace hypergraph_logic {
 		// to relocate upward.
 		// ----------------------------------------------------------------
 		if (relocation) relocateAndMinimize(original_edge->getTargets(), out_altered_layers);
-		cleanUp();
+		if (clean_up) cleanUp();
 	}
 
 	static bool allTargetsDead(const HyperedgePtr& seg, const std::unordered_set<Node*>& dead_dummies, const std::unordered_set<Node*>& removed_targets)
@@ -1301,7 +1388,7 @@ namespace hypergraph_logic {
 		return true;
 	}
 
-	void Hypergraph::removeTargetsFromHyperedge(const HyperedgePtr& original_edge, const std::unordered_set<Node*>& targets_to_remove, bool relocation, std::set<int>* out_altered_layers)
+	void Hypergraph::removeTargetsFromHyperedge(const HyperedgePtr& original_edge, const std::unordered_set<Node*>& targets_to_remove, bool relocation, std::set<int>* out_altered_layers, bool clean_up)
 	{
 		if (targets_to_remove.empty() || original_edge->isSegment()) return;
 		std::vector<NodePtr> targets_to_relocate; // to batch relocate at the end if needed.
@@ -1330,7 +1417,7 @@ namespace hypergraph_logic {
 		// is left in, so they (and what hangs from them) may move up.
 		const auto relocate = [&] {
 			if (relocation) relocateAndMinimize(targets_to_relocate, out_altered_layers);
-			cleanUp();
+			if (clean_up) cleanUp();
 			};
 
 		if (original_edge->getTargets().empty()) {
@@ -1377,6 +1464,18 @@ namespace hypergraph_logic {
 			auto& [layer, seg] = *it;
 
 			size_t targets_before = seg->getTargets().size();
+
+			// The links go with the ends: a dummy above records its real targets
+			// (and every dummy its dummy neighbours), and must forget the ones
+			// that leave, or it keeps a link to a box that is no longer on the
+			// line (a "phantom" child: clone() then finds no copy of it).
+			for (const auto& src : seg->getSources()) {
+				if (!src->isDummy()) continue;
+				for (Node* t : targets_to_remove) src->removeChild(t->shared_from_this());
+				for (Node* d : dead_dummies) src->removeChild(d->shared_from_this());
+			}
+			for (Node* d : dead_dummies)
+				for (const auto& src : seg->getSources()) d->removeParent(src);
 
 			// Remove the real targets that are being dropped from this segment.
 			for (Node* t : targets_to_remove)
@@ -1541,6 +1640,11 @@ namespace hypergraph_logic {
 				else {
 					edge->replaceSource(absorbed, survivor);
 				}
+				// A dummy records its real source itself (the real box does not know its dummies, so
+				// moving absorbed's own links above did not reach it): it now hangs from survivor.
+				if (edge->isSegment())
+					for (const auto& t : edge->getTargets())
+						if (t->isDummy()) { t->removeParent(absorbed); t->addParent(survivor); }
 				// Either way, this edge's source set just changed and reports that change in altered layers.
 				if (out_altered_layers && edge->getLayer() >= 0) {
 					out_altered_layers->insert(edge->getLayer());
@@ -1556,6 +1660,10 @@ namespace hypergraph_logic {
 				else {
 					edge->replaceTarget(absorbed, survivor);
 				}
+				// Likewise a dummy records its real target: it now leads to survivor.
+				if (edge->isSegment())
+					for (const auto& src : edge->getSources())
+						if (src->isDummy()) { src->removeChild(absorbed); src->addChild(survivor); }
 				// Same here, this edge's target set has changed and reports it in altered layers.
 				if (out_altered_layers && edge->getLayer() >= 0) {
 					out_altered_layers->insert(edge->getLayer());
@@ -1609,9 +1717,9 @@ namespace hypergraph_logic {
 		// If no relocation is needed, that implicitly means both nodes were already at the same layer 
 		// and the fusion doesn't change any other layer number either, so nothing else needs relocating.
 		LayerSpan touched;
-		// applyRelocationAndPropagate already re-settles every edge touching survivor (as
-		// source or target) via its own Phase 1/Phase 3 sweep, which covers every surviving
-		// entry in modified_edges, since each one touches survivor directly.
+		// relocateNodes re-settles every edge touching survivor (as source or target: it is
+		// one of its seeds), which covers every surviving entry in modified_edges, since
+		// each one touches survivor directly.
 		const bool relocated = relocateNodes({ survivor }, &touched, out_altered_layers);
 
 		// The fused node joins the neighbourhoods of both nodes, so connections that were fine
@@ -1748,9 +1856,8 @@ namespace hypergraph_logic {
 
 			node->setDesiredLayer(desired_layer == depth_rule_layer ? -1 : desired_layer);
 			clearEquivalentsOverrides();
-			std::vector<std::pair<NodePtr, int>> relocations;
-			for (const auto& m : members) relocations.push_back({ m, desired_layer });
-			applyRelocationAndPropagate(relocations, &touched, out_altered_layers);
+			// The override (or the depth rule) now says desired_layer for the whole chain.
+			relocateNodes({ node }, &touched, out_altered_layers);
 		}
 
 		// The relocation ends with cleanUp(), which may drop a layer the node left empty and
@@ -2111,7 +2218,8 @@ namespace hypergraph_logic {
 
 		// Either these sources leave the edge entirely (they lose all its targets), 
 		// or they leave it and keep their other targets through a new, trimmed edge.
-		removeSourcesFromHyperedge(edge, sources, false, out_altered_layers);
+		// In the second case the layers left empty are closed up only once that edge is placed.
+		removeSourcesFromHyperedge(edge, sources, false, out_altered_layers, remaining_targets.empty());
 		if (remaining_targets.empty()) return nullptr;
 
 		std::vector<NodePtr> sources_vec;
@@ -2122,6 +2230,7 @@ namespace hypergraph_logic {
 		const auto& new_edge = createHyperedge(sources_vec, remaining_targets, -1);
 		inheritLineStyle(new_edge, edge);
 		settleEdgePlacement(new_edge, out_new_layers, out_altered_layers);
+		cleanUp(out_new_layers, out_altered_layers);
 		return new_edge;
 	}
 
@@ -2233,7 +2342,8 @@ namespace hypergraph_logic {
 		if (own_redundant_targets.empty()) return nullptr;
 
 		bool edge_was_dissolved = (own_redundant_targets.size() == edge->getTargets().size());
-		removeTargetsFromHyperedge(edge, own_redundant_targets, false, out_altered_layers);
+		// A dissolved edge is replaced below: the layers it leaves empty are closed up after that.
+		removeTargetsFromHyperedge(edge, own_redundant_targets, false, out_altered_layers, !edge_was_dissolved);
 
 		if (!edge_was_dissolved) return nullptr;
 
@@ -2244,6 +2354,7 @@ namespace hypergraph_logic {
 		const auto& new_edge = createHyperedge(sources, { target }, -1);
 		inheritLineStyle(new_edge, edge);
 		settleEdgePlacement(new_edge, out_new_layers, out_altered_layers);
+		cleanUp(out_new_layers, out_altered_layers);
 		return new_edge;
 	}
 
@@ -2264,127 +2375,112 @@ namespace hypergraph_logic {
 		return desired == -1 ? depth_rule_layer : desired;
 	}
 
+	// Two phases. The layers first: every box whose layer may have changed is
+	// settled, parents before children, and a chain of equivalent boxes as one
+	// unit, each at most once and each from where its parents finally are. Then
+	// the lines of the boxes that moved are rebuilt, once.
 	bool Hypergraph::relocateNodes(const std::vector<NodePtr>& nodes, LayerSpan* out_new_layers, std::set<int>* out_altered_layers) {
-		std::vector<std::pair<NodePtr, int>> relocations;
-		for (const auto& node : withEquivalents(nodes)) {
-			int target_layer = resolveTargetLayer(node);
-			if (target_layer != node->getLayer())
-				relocations.push_back({ node, target_layer });
-		}
-		if (!relocations.empty()) {
-			applyRelocationAndPropagate(relocations, out_new_layers, out_altered_layers);
-			return true;
-		}
-		return false;
-	}
+		std::vector<NodePtr> seeds;
+		for (const auto& n : withEquivalents(nodes))
+			if (n && !n->isDummy()) seeds.push_back(n);
 
-	void Hypergraph::applyRelocationAndPropagate(const std::vector<std::pair<NodePtr, int>>& relocations, LayerSpan* out_new_layers, std::set<int>* out_altered_layers) {
-		if (relocations.empty()) return;
+		// Nothing to do unless one of them is off its layer (the common case: an
+		// edit that keeps every box where it was).
+		bool any_off = false;
+		for (const auto& n : seeds) any_off = (resolveTargetLayer(n) != n->getLayer()) || any_off;
+		if (!any_off) return false;
 
-		// ====================================================================
-		// Phase 1: Move all nodes in LayerData and update incoming edges.
-		// ====================================================================
-		std::unordered_set<Hyperedge*> incoming_set;
-		std::unordered_set<Node*> relocated_nodes; // Improve efficiency when checking for incoming edges.
-		std::vector<NodePtr> vec_relocated_nodes; // For getAllDescendants input.
-
-		for (const auto& [node, new_layer] : relocations) {
-			removeNodeFromLayer(node->getLayer(), node);
-			addNodeToLayer(new_layer, choosePositionForRelocatedNode(new_layer, node), node, out_new_layers);
-			relocated_nodes.insert(node.get());
-			vec_relocated_nodes.push_back(node);
+		// ── Phase 1: layers ───────────────────────────────────────────────────
+		// The candidates: the seeds and everything hanging from them, with the
+		// whole chain of each (equivalent boxes share a layer, so a chain follows
+		// any member, and what hangs from the chain follows it). Real boxes only:
+		// a real box's parents and children are real (dummies keep their own links).
+		std::unordered_set<Node*> candidates;
+		std::vector<Node*> frontier;
+		auto add = [&](Node* n) { if (candidates.insert(n).second) frontier.push_back(n); };
+		for (const auto& n : seeds) add(n.get());
+		while (!frontier.empty()) {
+			Node* n = frontier.back();
+			frontier.pop_back();
+			for (const auto& c : n->getChildren()) if (c) add(c.get());
+			for (const auto& m : equivalentNodes(n->shared_from_this())) add(m.get());
 		}
 
-		for (const auto& [edge, _] : all_hyperedges_) {
-			for (const auto& t : edge->getTargets()) {
-				if (relocated_nodes.count(t.get()) > 0) {
-					incoming_set.insert(edge.get());
-					break;
+		// Units: a chain is one, named by its first member; any other box is its own.
+		std::unordered_map<Node*, Node*> unit_of;
+		std::map<Node*, std::vector<NodePtr>, ByCreation> members_of;
+		for (Node* n : candidates) {
+			if (unit_of.count(n)) continue;
+			std::vector<NodePtr> members = equivalentNodes(n->shared_from_this());
+			Node* unit = members.front().get();
+			for (const auto& m : members) unit_of[m.get()] = unit;
+			members_of[unit] = std::move(members);
+		}
+
+		// The units each one hangs from, among the candidates (the others stay put).
+		std::unordered_map<Node*, std::set<Node*, ByCreation>> children_of;
+		std::unordered_map<Node*, int> waiting;
+		for (const auto& [unit, members] : members_of) {
+			waiting[unit];
+			for (const auto& m : members)
+				for (const auto& p : m->getParents()) {
+					const auto it = unit_of.find(p.get());
+					if (it == unit_of.end() || it->second == unit) continue;
+					if (children_of[it->second].insert(unit).second) ++waiting[unit];
 				}
+		}
+
+		// A unit is looked at once every unit it hangs from is settled: a seed
+		// always, any other only if a unit it hangs from moved. The unit graph has
+		// no cycles (checkCycles treats a chain as one box), so every unit is reached.
+		std::unordered_set<Node*> dirty;
+		for (const auto& n : seeds) dirty.insert(unit_of.at(n.get()));
+		std::set<Node*, ByCreation> ready;
+		for (const auto& [unit, count] : waiting) if (count == 0) ready.insert(unit);
+		std::vector<NodePtr> moved;
+		while (!ready.empty()) {
+			Node* unit = *ready.begin();
+			ready.erase(ready.begin());
+			if (dirty.count(unit)) {
+				const auto& members = members_of.at(unit);
+				const int depth = resolveTargetLayer(members.front()); // the chain's layer
+				// Each member on its own: a chain just formed (addEquivalence) may still have
+				// them on different layers.
+				bool unit_moved = false;
+				for (const auto& m : members) {
+					if (m->getLayer() == depth) continue;
+					removeNodeFromLayer(m->getLayer(), m);
+					addNodeToLayer(depth, choosePositionForRelocatedNode(depth, m), m, out_new_layers);
+					moved.push_back(m);
+					unit_moved = true;
+				}
+				if (unit_moved)
+					for (Node* child : children_of[unit]) dirty.insert(child);
 			}
+			for (Node* child : children_of[unit])
+				if (--waiting[child] == 0) ready.insert(child);
 		}
 
-		// Every original edge with a relocated node as target may now be short or long differently
-		// than before, so we re-settle each one (resettleEdge dissolves stale segments as needed).
-		for (Hyperedge* edge : inCreationOrder(incoming_set)) {
-			resettleEdge(edge->shared_from_this(), out_new_layers, out_altered_layers);
-		}
-
-		// ====================================================================
-		// Phase 2: Collect all descendants of every relocated node and
-		//          recalculate their layers bottom-up to ensure that 
-		//			when the depth of a node is recalculated, all its parents
-		//			have previously updated their layers.
-		// ====================================================================
-		std::unordered_set<Node*> affected_nodes = getAllDescendants(vec_relocated_nodes);
-
-		// Equivalent nodes share a layer: a descendant's chain may have to follow it, and so
-		// may everything hanging from that chain.
-		for (bool grew = !equivalences_.empty(); grew;) {
-			grew = false;
-			std::vector<NodePtr> joining;
-			for (Node* n : inCreationOrder(affected_nodes))
-				for (const auto& m : equivalentNodes(n->shared_from_this()))
-					if (!affected_nodes.count(m.get()) && !relocated_nodes.count(m.get()))
-						joining.push_back(m);
-			if (joining.empty()) break;
-			for (const auto& m : joining) affected_nodes.insert(m.get());
-			for (Node* d : getAllDescendants(joining)) affected_nodes.insert(d);
-			grew = true;
-		}
-
-		// Remove relocated nodes themselves from affected_nodes: they are
-		// already in their correct layer and must not be moved again.
-		for (const auto& node : relocated_nodes)
-			affected_nodes.erase(node);
-
-		if (affected_nodes.empty()) {
-			keepEquivalencesTogether();
-			cleanUp();
-			return;
-		}
-
-		std::map<int, std::unordered_set<Node*>> affected_by_layer;
-		for (Node* n : affected_nodes)
-			affected_by_layer[n->getLayer()].insert(n);
-
-		for (auto& [layer, nodes] : affected_by_layer) {
-			// In creation order: each one is inserted where the ones before it decide.
-			for (Node* n : inCreationOrder(nodes)) {
-				NodePtr node_ptr = n->shared_from_this();
-				int new_depth = resolveTargetLayer(node_ptr);
-
-				if (new_depth == layer) {
-					nodes.erase(n);
-				}
-				else {
-					addNodeToLayer(new_depth, choosePositionForRelocatedNode(new_depth, node_ptr), node_ptr, out_new_layers);
-				}
-			}
-			removeNodeFromLayer(layer, nodes);
-		}
-
-		// ====================================================================
-		// Phase 3: Rebuild edges for all nodes whose layer actually changed.
-		// ====================================================================
+		// ── Phase 2: lines ────────────────────────────────────────────────────
+		// The lines that start or end at a box that moved, and those of the seeds
+		// (which the caller may just have changed), placed or split again.
+		std::unordered_set<Node*> ends;
+		for (const auto& n : moved) ends.insert(n.get());
+		for (const auto& n : seeds) ends.insert(n.get());
 		std::unordered_set<Hyperedge*> affected_edges;
 		for (const auto& [edge, _] : all_hyperedges_) {
 			bool touches = false;
-			for (const auto& s : edge->getSources())
-				if (affected_nodes.count(s.get())) { touches = true; break; }
-			if (!touches)
-				for (const auto& t : edge->getTargets())
-					if (affected_nodes.count(t.get())) { touches = true; break; }
+			for (const auto& s : edge->getSources()) touches = touches || ends.count(s.get()) > 0;
+			for (const auto& t : edge->getTargets()) touches = touches || ends.count(t.get()) > 0;
 			if (touches) affected_edges.insert(edge.get());
 		}
-
-		for (Hyperedge* edge : inCreationOrder(affected_edges)) {
+		for (Hyperedge* edge : inCreationOrder(affected_edges))
 			resettleEdge(edge->shared_from_this(), out_new_layers, out_altered_layers);
-		}
 
 		// Each member of a chain landed where its own x pointed: gather them again.
 		keepEquivalencesTogether();
-		cleanUp();
+		cleanUp(out_new_layers, out_altered_layers);
+		return !moved.empty();
 	}
 
 	void Hypergraph::compactLayerNumbers() {
@@ -2412,7 +2508,7 @@ namespace hypergraph_logic {
 		layers_ = std::move(compacted);
 	}
 
-	void Hypergraph::cleanUp() {
+	void Hypergraph::cleanUp(LayerSpan* span, std::set<int>* altered) {
 		std::vector<int> empty;
 		for (const auto& [l, data] : layers_)
 			if (data.nodes.empty() && data.outgoing_edges.empty())
@@ -2420,7 +2516,28 @@ namespace hypergraph_logic {
 		for (int l : empty)
 			layers_.erase(l);
 
+		// Each layer left takes its rank among them (see compactLayerNumbers).
+		std::map<int, int> renumbered;
+		int next = 0;
+		for (const auto& [l, data] : layers_) renumbered[l] = next++;
 		compactLayerNumbers();
+
+		if (altered) {
+			std::set<int> kept;
+			for (int l : *altered)
+				if (const auto it = renumbered.find(l); it != renumbered.end()) kept.insert(it->second);
+			*altered = std::move(kept);
+		}
+		if (span && !span->empty()) {
+			LayerSpan kept;
+			const auto lo = renumbered.lower_bound(span->min);
+			const auto hi = renumbered.upper_bound(span->max);
+			if (lo != renumbered.end() && hi != renumbered.begin() && lo->first <= std::prev(hi)->first) {
+				kept.add(lo->second);
+				kept.add(std::prev(hi)->second);
+			}
+			*span = kept;
+		}
 	}
 
 	static bool isNodeInNeighboursHelper(const NodePtr& node, const NodePtr& target, int target_layer, bool search_up, std::unordered_set<Node*>& visited) {
@@ -2471,13 +2588,18 @@ namespace hypergraph_logic {
 		return false;
 	}
 
+	// With a stack rather than recursion, so a very deep graph cannot overflow
+	// the call stack; each box is walked once (the set is shared).
 	static void getAllAncestorsHelper(const NodePtr& node, std::unordered_set<Node*>& ancestors) {
-		for (const auto& parent : node->getParents()) {
-			if (!parent) continue;
-			if (!ancestors.insert(parent.get()).second) continue;
-			getAllAncestorsHelper(parent, ancestors);
+		std::vector<NodePtr> stack{ node };
+		while (!stack.empty()) {
+			const NodePtr current = std::move(stack.back());
+			stack.pop_back();
+			for (const auto& parent : current->getParents()) {
+				if (!parent) continue;
+				if (ancestors.insert(parent.get()).second) stack.push_back(parent);
+			}
 		}
-
 	}
 
 	std::unordered_set<Node*> Hypergraph::getAllAncestors(const std::vector<NodePtr>& nodes) {
@@ -2493,10 +2615,14 @@ namespace hypergraph_logic {
 	}
 
 	static void getAllDescendantsHelper(const NodePtr& node, std::unordered_set<Node*>& descendants) {
-		for (const auto& child : node->getChildren()) {
-			if (!child) continue;
-			if (!descendants.insert(child.get()).second) continue;
-			getAllDescendantsHelper(child, descendants);
+		std::vector<NodePtr> stack{ node };
+		while (!stack.empty()) {
+			const NodePtr current = std::move(stack.back());
+			stack.pop_back();
+			for (const auto& child : current->getChildren()) {
+				if (!child) continue;
+				if (descendants.insert(child.get()).second) stack.push_back(child);
+			}
 		}
 	}
 

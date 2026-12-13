@@ -3,35 +3,18 @@
 list(APPEND CMAKE_PREFIX_PATH "C:/Qt/6.11.2/msvc2022_64")
 find_package(Qt6 REQUIRED COMPONENTS Core Gui Widgets)
 
-# ============================================================================
-# JSON (nlohmann) - header-only, fetched from official release tarball
-# ============================================================================
-include(FetchContent)
+# Both tools run Brandes-Koepf (horizontalCoordinates.cpp, in the
+# "graphical_hypergraph" library) on graphs they build by hand, and give it
+# each node's layer and width themselves (see G2 in BrandesKopf.h). GS_TEST
+# only adds GlobalSifter's no-op constructor to GlobalSifting.h, for the
+# tools' own sources: the libraries are built without it.
 
-FetchContent_Declare(
-    json
-    URL https://github.com/nlohmann/json/releases/download/v3.12.0/json.tar.xz
-)
-FetchContent_MakeAvailable(json)
-
-# Horizontal Coordinates Visualization library
+# Horizontal Coordinates Visualization
 add_executable(horizontalCoordinatesVisualization
     horizontalCoordinatesVisualization.cpp
-    ${CMAKE_CURRENT_SOURCE_DIR}/../../horizontalCoordinates.cpp
-    ${CMAKE_CURRENT_SOURCE_DIR}/../../minimizeCrossings.cpp
-    ${CMAKE_CURRENT_SOURCE_DIR}/../../Node.cpp
-    ${CMAKE_CURRENT_SOURCE_DIR}/../../Hyperedge.cpp
-    ${CMAKE_CURRENT_SOURCE_DIR}/../../Hypergraph.cpp
-    ${CMAKE_CURRENT_SOURCE_DIR}/../../HypergraphEquivalences.cpp
-    ${CMAKE_CURRENT_SOURCE_DIR}/../../Text.cpp
 )
 
-target_include_directories(horizontalCoordinatesVisualization
-    PRIVATE
-        ${CMAKE_SOURCE_DIR}/hypergraph_logic/include
-)
-
-target_compile_definitions(horizontalCoordinatesVisualization PRIVATE BK_TEST GS_TEST)
+target_compile_definitions(horizontalCoordinatesVisualization PRIVATE GS_TEST)
 
 # Add MSVC-specific compiler flag for __cplusplus macro
 if(MSVC)
@@ -43,33 +26,19 @@ set_target_properties(horizontalCoordinatesVisualization PROPERTIES
 )
 
 target_link_libraries(horizontalCoordinatesVisualization
-    PUBLIC
-        nlohmann_json::nlohmann_json
     PRIVATE
+        graphical_hypergraph
         Qt6::Core
-        Qt6::Widgets    
+        Qt6::Widgets
 )
 
-# Crossing Minimization + Horizontal Coordinates Visualization library
+# Crossing Minimization + Horizontal Coordinates Visualization
 add_executable(minCrossHorizCoord
     minCrossHorizCoord.cpp
-    ${CMAKE_CURRENT_SOURCE_DIR}/../../horizontalCoordinates.cpp
-    ${CMAKE_CURRENT_SOURCE_DIR}/../../minimizeCrossings.cpp
-    ${CMAKE_CURRENT_SOURCE_DIR}/../../Node.cpp
-    ${CMAKE_CURRENT_SOURCE_DIR}/../../Hyperedge.cpp
-    ${CMAKE_CURRENT_SOURCE_DIR}/../../Hypergraph.cpp
-    ${CMAKE_CURRENT_SOURCE_DIR}/../../HypergraphEquivalences.cpp
-    ${CMAKE_CURRENT_SOURCE_DIR}/../../Text.cpp
-)
-
-target_include_directories(minCrossHorizCoord
-    PRIVATE
-        ${CMAKE_SOURCE_DIR}/hypergraph_logic/include
 )
 
 target_compile_definitions(minCrossHorizCoord
     PRIVATE
-        BK_TEST
         GS_TEST
         INSTANCES_DIR="${CMAKE_SOURCE_DIR}/hypergraph_logic/src/implementationAnalysis/minimizeCrossings/AllInstances"
 )
@@ -83,11 +52,8 @@ set_target_properties(minCrossHorizCoord PROPERTIES
 )
 
 target_link_libraries(minCrossHorizCoord
-    PUBLIC
-        nlohmann_json::nlohmann_json
     PRIVATE
+        graphical_hypergraph
         Qt6::Core
         Qt6::Widgets
 )
-
-

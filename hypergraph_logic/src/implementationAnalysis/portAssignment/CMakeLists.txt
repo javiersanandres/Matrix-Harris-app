@@ -18,36 +18,19 @@ else()
 endif()
 
 set(UI_DIR "${CMAKE_SOURCE_DIR}/app/ui")
-set(HYPERGRAPH_SRC_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../..")
 set(BENCHMARK_ANALYSIS_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../benchmarkAnalysis")
-include(${HYPERGRAPH_SRC_DIR}/portAssignment/sources.cmake) # PORT_ASSIGNMENT_SOURCES
 
+# Its own source and the viewer's, linked to the layout as the app builds it
+# (the "graphical_hypergraph" library, with "hypergraph" under it, which
+# brings nlohmann_json, HiGHS and what GurobiRuntime.cpp needs).
 add_executable(portAssignmentResults
     portAssignmentResults.cpp
-    ${HYPERGRAPH_SRC_DIR}/minimizeCrossings.cpp
-    ${HYPERGRAPH_SRC_DIR}/minimizeCrossingsMIP.cpp
-    ${HYPERGRAPH_SRC_DIR}/GurobiRuntime.cpp
-    ${HYPERGRAPH_SRC_DIR}/MipBackend.cpp
-    ${HYPERGRAPH_SRC_DIR}/horizontalCoordinates.cpp
-    ${HYPERGRAPH_SRC_DIR}/horizontalOrder.cpp
-    ${HYPERGRAPH_SRC_DIR}/horizontalOrderMIP.cpp
-    ${PORT_ASSIGNMENT_SOURCES}
-    ${HYPERGRAPH_SRC_DIR}/Node.cpp
-    ${HYPERGRAPH_SRC_DIR}/Hyperedge.cpp
-    ${HYPERGRAPH_SRC_DIR}/Hypergraph.cpp
-    ${HYPERGRAPH_SRC_DIR}/HypergraphEquivalences.cpp
-    ${HYPERGRAPH_SRC_DIR}/GraphicalHypergraph.cpp
-    ${HYPERGRAPH_SRC_DIR}/GraphicalHypergraphBlocks.cpp
-    ${HYPERGRAPH_SRC_DIR}/GraphicalHypergraphPersistence.cpp
-    ${HYPERGRAPH_SRC_DIR}/JointGraphicalHypergraph.cpp
-    ${HYPERGRAPH_SRC_DIR}/Text.cpp
     ${UI_DIR}/src/HypergraphRenderer.cpp
     ${UI_DIR}/src/NodeVisuals.cpp
 )
 
 target_include_directories(portAssignmentResults
     PRIVATE
-        ${CMAKE_SOURCE_DIR}/hypergraph_logic/include
         ${UI_DIR}/include
         ${CMAKE_CURRENT_SOURCE_DIR}/..   # BenchmarkInstances.h
 )
@@ -62,16 +45,6 @@ target_compile_definitions(portAssignmentResults
 
 target_link_libraries(portAssignmentResults
     PRIVATE
-        nlohmann_json::nlohmann_json
+        graphical_hypergraph
         ${PORT_ANALYSIS_QT_WIDGETS_TARGET}
-        highs::highs
-        ${CMAKE_DL_LIBS}
 )
-
-if(MSVC)
-    target_compile_options(portAssignmentResults PRIVATE
-        $<IF:$<CONFIG:Debug>,/MDd,/MD>
-    )
-else()
-    target_compile_options(portAssignmentResults PRIVATE -O2)
-endif()

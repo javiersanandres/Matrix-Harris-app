@@ -19,7 +19,14 @@ namespace hypergraph_logic {
 	// libgurobi<version>.so (.dylib on macOS) elsewhere: first in
 	// GUROBI_HOME's bin (lib) folder, which the Gurobi installer sets, and then
 	// in the folders of the PATH (LD_LIBRARY_PATH / DYLD_LIBRARY_PATH). The
-	// newest version found wins.
+	// newest version found wins. Only absolute folders count (a relative one
+	// would make the current folder a place to look), and a library is loaded
+	// only if nobody else could have put it there: anyone able to write to a
+	// folder of the search path could otherwise put a library there that this
+	// program would run. On Windows it must carry a valid signature of Gurobi
+	// Optimization. On Linux and macOS it and its folder must belong to root or
+	// to this user, with no write access for anyone else, and on macOS it must
+	// also be signed with Gurobi Optimization's Developer ID.
 	// ============================================================================
 
 	// What Gurobi this process can use. HiGHS is always there as the fallback,

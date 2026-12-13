@@ -7,9 +7,13 @@
 #include <deque>
 #include <functional>
 #include <map>
+#include <memory>
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <type_traits>
+#include <unordered_map>
+#include <unordered_set>
 #include <variant>
 #include <vector>
 #include "Text.h"
@@ -88,8 +92,9 @@ namespace app_logic {
 	//   2. Attempt the mutation (and computeLayout if needed) inside a try block.
 	//   3. On SUCCESS  -> commitSnapshot(std::move(saved)).
 	//      The snapshot lands on past_ and future_ is cleared only now.
-	//   4. On FAILURE  -> the catch block rethrows. The local clone is destroyed
-	//      automatically and nothing reaches the history.
+	//   4. On FAILURE  -> the clone becomes the live graph again (rollback), so
+	//      nothing the edit had already changed stays, and the exception goes
+	//      on. Nothing reaches the history. (See transact and rollbackCount.)
 	//
 	// Local model (cosmetic operations): the change is applied, and on success
 	// commitLocal() records how to undo and redo it. A change that would leave
@@ -245,8 +250,10 @@ namespace app_logic {
 		//
 		// A new shape or size changes the node's box, so the layout is
 		// recomputed in that case, which may re-order the bars around the node's
-		// layer. The entry remembers that re-ordering, so undo and redo bring back
-		// exactly the drawing there was, not just an equivalent one.
+		// layer. The entry remembers that re-ordering and both drawings, so undo
+		// and redo bring back exactly the drawing there was, not just an
+		// equivalent one: laying it out again could give another, since the
+		// solvers stop on a time limit.
 		void setNodeAttributes(const NodePtr& node, const NodeAttributes& attributes) {
 			if (std::optional<LocalChange> change = applyNodeAttributes(node, attributes))
 				commitLocal(std::move(*change));
@@ -353,6 +360,7 @@ namespace app_logic {
 			if (layer > 0) mip_layers.insert(layer - 1);
 			std::map<int, std::vector<HyperedgePtr>> old_orders;
 			for (int l : mip_layers) old_orders[l] = graph.getLayerData(l).outgoing_edges;
+			const auto layout_before = std::make_shared<const GraphicalHypergraph::SavedLayout>(graph.saveLayout());
 
 			node->setAttributes(attributes);
 			try {
@@ -362,9 +370,10 @@ namespace app_logic {
 				// Leave the graph as it was: the old attributes, bars and drawing.
 				node->setAttributes(old_attributes);
 				for (const auto& [l, order] : old_orders) graph.setHyperedgeOrder(l, order);
-				graph.computeLayout({}, SolveBudget::quick());
+				if (!graph.restoreLayout(*layout_before)) graph.computeLayout({}, SolveBudget::quick());
 				throw;
 			}
+			const auto layout_after = std::make_shared<const GraphicalHypergraph::SavedLayout>(graph.saveLayout());
 
 			// moved_from[l][i]: where the bar now at position i of layer l was before.
 			std::map<int, std::vector<int>> moved_from;
@@ -376,7 +385,7 @@ namespace app_logic {
 			}
 
 			return LocalChange{
-				[at, old_attributes, moved_from](GraphicalHypergraph& g) {
+				[at, old_attributes, moved_from, layout_before](GraphicalHypergraph& g) {
 					resolve(g, at)->setAttributes(old_attributes);
 					for (const auto& [l, from] : moved_from) {
 						const auto& now = g.getLayerData(l).outgoing_edges;
@@ -384,9 +393,9 @@ namespace app_logic {
 						for (size_t i = 0; i < now.size(); ++i) before.at(from.at(i)) = now[i];
 						g.setHyperedgeOrder(l, before);
 					}
-					g.computeLayout({}, SolveBudget::quick());
+					if (!g.restoreLayout(*layout_before)) g.computeLayout({}, SolveBudget::quick());
 				},
-				[at, attributes, moved_from](GraphicalHypergraph& g) {
+				[at, attributes, moved_from, layout_after](GraphicalHypergraph& g) {
 					resolve(g, at)->setAttributes(attributes);
 					for (const auto& [l, from] : moved_from) {
 						const auto& now = g.getLayerData(l).outgoing_edges;
@@ -394,7 +403,7 @@ namespace app_logic {
 						for (int i : from) after.push_back(now.at(i));
 						g.setHyperedgeOrder(l, after);
 					}
-					g.computeLayout({}, SolveBudget::quick());
+					if (!g.restoreLayout(*layout_after)) g.computeLayout({}, SolveBudget::quick());
 				} };
 		}
 
@@ -456,17 +465,14 @@ namespace app_logic {
 		// Clones the graph, attempts addConnection + computeLayout(), and commits
 		// the snapshot only if both succeed.
 		HyperedgePtr addConnection(const NodePtr& parent, const NodePtr& child) {
-			auto saved = derived().takeSnapshot();
-			try {
+			requireBox(parent);
+			requireBox(child);
+			return transact([&] {
 				std::set<int> mip_layers;
 				HyperedgePtr result = derived().graph().addConnection(parent, child, &mip_layers);
 				derived().graph().computeLayout(mip_layers, SolveBudget::quick());
-				commitSnapshot(std::move(saved));
 				return result;
-			}
-			catch (...) {
-				throw;
-			}
+			});
 		}
 
 		// ── addSourceToEdge ───────────────────────────────────────────────────────
@@ -474,22 +480,13 @@ namespace app_logic {
 		// Clones the graph, attempts addSourceToEdge (resolving segments to their
 		// origin) + computeLayout(), and commits the snapshot only if both succeed.
 		void addSourceToEdge(const HyperedgePtr& edge, const NodePtr& source) {
-			auto saved = derived().takeSnapshot();
-			try {
+			const HyperedgePtr origin = requireConnection(edge);
+			requireBox(source);
+			transact([&] {
 				std::set<int> mip_layers;
-				if (edge->isSegment()) {
-					HyperedgePtr origin = edge->getOrigin().lock();
-					derived().graph().addSourceToEdge(origin, source, &mip_layers);
-				}
-				else {
-					derived().graph().addSourceToEdge(edge, source, &mip_layers);
-				}
+				derived().graph().addSourceToEdge(origin, source, &mip_layers);
 				derived().graph().computeLayout(mip_layers, SolveBudget::quick());
-			}
-			catch (...) {
-				throw;
-			}
-			commitSnapshot(std::move(saved));
+			});
 		}
 
 		// ── addTargetToEdge ───────────────────────────────────────────────────────
@@ -497,22 +494,13 @@ namespace app_logic {
 		// Clones the graph, attempts addTargetToEdge (resolving segments to their
 		// origin) + computeLayout(), and commits the snapshot only if both succeed.
 		void addTargetToEdge(const HyperedgePtr& edge, const NodePtr& target) {
-			auto saved = derived().takeSnapshot();
-			try {
+			const HyperedgePtr origin = requireConnection(edge);
+			requireBox(target);
+			transact([&] {
 				std::set<int> mip_layers;
-				if (edge->isSegment()) {
-					HyperedgePtr origin = edge->getOrigin().lock();
-					derived().graph().addTargetToEdge(origin, target, &mip_layers);
-				}
-				else {
-					derived().graph().addTargetToEdge(edge, target, &mip_layers);
-				}
+				derived().graph().addTargetToEdge(origin, target, &mip_layers);
 				derived().graph().computeLayout(mip_layers, SolveBudget::quick());
-			}
-			catch (...) {
-				throw;
-			}
-			commitSnapshot(std::move(saved));
+			});
 		}
 
 		// ── removeNode ────────────────────────────────────────────────────────────
@@ -520,16 +508,12 @@ namespace app_logic {
 		// Clones the graph, attempts removeNode + computeLayout(), and commits the
 		// snapshot only if both succeed.
 		void removeNode(const NodePtr& node) {
-			auto saved = derived().takeSnapshot();
-			try {
+			requireBox(node);
+			transact([&] {
 				std::set<int> mip_layers;
 				derived().graph().removeNode(node, &mip_layers);
 				derived().graph().computeLayout(mip_layers, SolveBudget::quick());
-			}
-			catch (...) {
-				throw;
-			}
-			commitSnapshot(std::move(saved));
+			});
 		}
 
 		// ── removeConnection ──────────────────────────────────────────────────────
@@ -537,16 +521,13 @@ namespace app_logic {
 		// Clones the graph, attempts removeConnection + computeLayout(), and commits
 		// the snapshot only if both succeed.
 		void removeConnection(const NodePtr& parent, const NodePtr& child) {
-			auto saved = derived().takeSnapshot();
-			try {
+			requireBox(parent);
+			requireBox(child);
+			transact([&] {
 				std::set<int> mip_layers;
 				derived().graph().removeConnection(parent, child, &mip_layers);
 				derived().graph().computeLayout(mip_layers, SolveBudget::quick());
-			}
-			catch (...) {
-				throw;
-			}
-			commitSnapshot(std::move(saved));
+			});
 		}
 
 		// ── removeSourceFromHyperedge ────────────────────────────────────────────
@@ -554,22 +535,13 @@ namespace app_logic {
 		// Clones the graph, attempts removeSourceFromHyperedge (resolving segments)
 		// + computeLayout(), and commits the snapshot only if both succeed.
 		void removeSourceFromHyperedge(const HyperedgePtr& edge, const NodePtr& source) {
-			auto saved = derived().takeSnapshot();
-			try {
+			const HyperedgePtr origin = requireConnection(edge);
+			requireBox(source);
+			transact([&] {
 				std::set<int> mip_layers;
-				if (edge->isSegment()) {
-					HyperedgePtr origin = edge->getOrigin().lock();
-					derived().graph().removeSourcesFromHyperedge(origin, { source.get() }, true, &mip_layers);
-				}
-				else {
-					derived().graph().removeSourcesFromHyperedge(edge, { source.get() }, true, &mip_layers);
-				}
+				derived().graph().removeSourcesFromHyperedge(origin, { source.get() }, true, &mip_layers);
 				derived().graph().computeLayout(mip_layers, SolveBudget::quick());
-			}
-			catch (...) {
-				throw;
-			}
-			commitSnapshot(std::move(saved));
+			});
 		}
 
 		// ── removeTargetFromHyperedge ────────────────────────────────────────────
@@ -577,22 +549,13 @@ namespace app_logic {
 		// Clones the graph, attempts removeTargetFromHyperedge (resolving segments)
 		// + computeLayout(), and commits the snapshot only if both succeed.
 		void removeTargetFromHyperedge(const HyperedgePtr& edge, const NodePtr& target) {
-			auto saved = derived().takeSnapshot();
-			try {
+			const HyperedgePtr origin = requireConnection(edge);
+			requireBox(target);
+			transact([&] {
 				std::set<int> mip_layers;
-				if (edge->isSegment()) {
-					HyperedgePtr origin = edge->getOrigin().lock();
-					derived().graph().removeTargetsFromHyperedge(origin, { target.get() }, true, &mip_layers);
-				}
-				else {
-					derived().graph().removeTargetsFromHyperedge(edge, { target.get() }, true, &mip_layers);
-				}
+				derived().graph().removeTargetsFromHyperedge(origin, { target.get() }, true, &mip_layers);
 				derived().graph().computeLayout(mip_layers, SolveBudget::quick());
-			}
-			catch (...) {
-				throw;
-			}
-			commitSnapshot(std::move(saved));
+			});
 		}
 
 		// ── removeHyperedge ───────────────────────────────────────────────────────
@@ -601,21 +564,15 @@ namespace app_logic {
 		// all (destroying the entire hyperedge) + computeLayout(), and commits the
 		// snapshot only if both succeed.
 		void removeHyperedge(const HyperedgePtr& edge) {
-			auto saved = derived().takeSnapshot();
-			try {
-				HyperedgePtr origin = edge->isSegment() ? edge->getOrigin().lock() : edge;
-				auto targets = origin->getTargets();
+			const HyperedgePtr origin = requireConnection(edge);
+			transact([&] {
 				std::unordered_set<Node*> targets_set;
-				for (const auto& t : targets)
+				for (const auto& t : origin->getTargets())
 					targets_set.insert(t.get());
 				std::set<int> mip_layers;
 				derived().graph().removeTargetsFromHyperedge(origin, targets_set, true, &mip_layers);
 				derived().graph().computeLayout(mip_layers, SolveBudget::quick());
-			}
-			catch (...) {
-				throw;
-			}
-			commitSnapshot(std::move(saved));
+			});
 		}
 
 		// ── fuseNodes ─────────────────────────────────────────────────────────────
@@ -625,16 +582,15 @@ namespace app_logic {
 		void fuseNodes(const NodePtr& node1, const NodePtr& node2,
 			const NodeAttributes& new_attributes)
 		{
-			auto saved = derived().takeSnapshot();
-			try {
+			requireBox(node1);
+			requireBox(node2);
+			if (node1 == node2)
+				throw std::invalid_argument(hypergraph_logic::text(LogicText::tr("Una caja no se puede fusionar consigo misma.")));
+			transact([&] {
 				std::set<int> mip_layers;
 				derived().graph().fuseNodes(node1, node2, new_attributes, &mip_layers);
 				derived().graph().computeLayout(mip_layers, SolveBudget::quick());
-			}
-			catch (...) {
-				throw;
-			}
-			commitSnapshot(std::move(saved));
+			});
 		}
 
 		// ── Equivalences ──────────────────────────────────────────────────────────
@@ -649,23 +605,29 @@ namespace app_logic {
 		// so the whole chain's groups are recorded. Local change: undone without
 		// copying the graph. Nothing is recorded if the line already has that style.
 		void addEquivalence(const NodePtr& a, const NodePtr& b, bool continuous = true) {
-			auto saved = derived().takeSnapshot();
-			std::set<int> mip_layers;
-			derived().graph().addEquivalence(a, b, continuous, &mip_layers);
-			// Merging two nodes can reshape many layers: the full budget.
-			derived().graph().computeLayout(mip_layers, SolveBudget::full());
-			commitSnapshot(std::move(saved));
+			requireBox(a);
+			requireBox(b);
+			transact([&] {
+				std::set<int> mip_layers;
+				derived().graph().addEquivalence(a, b, continuous, &mip_layers);
+				// Merging two nodes can reshape many layers: the full budget.
+				derived().graph().computeLayout(mip_layers, SolveBudget::full());
+			});
 		}
 
 		void removeEquivalence(const NodePtr& a, const NodePtr& b) {
-			auto saved = derived().takeSnapshot();
-			std::set<int> mip_layers;
-			derived().graph().removeEquivalence(a, b, &mip_layers);
-			derived().graph().computeLayout(mip_layers, SolveBudget::quick());
-			commitSnapshot(std::move(saved));
+			requireBox(a);
+			requireBox(b);
+			transact([&] {
+				std::set<int> mip_layers;
+				derived().graph().removeEquivalence(a, b, &mip_layers);
+				derived().graph().computeLayout(mip_layers, SolveBudget::quick());
+			});
 		}
 
 		void setEquivalenceContinuous(const NodePtr& a, const NodePtr& b, bool continuous) {
+			requireBox(a);
+			requireBox(b);
 			auto& graph = derived().graph();
 			if (graph.isEquivalenceContinuous(a, b) == continuous) return; // throws if not neighbours
 			const NodeLocator at = locate(graph, a);
@@ -684,27 +646,23 @@ namespace app_logic {
 		// and connections (see GraphicalHypergraph's "Blocks"; they lay the graph
 		// out themselves). Undoable.
 		void moveComponent(const NodePtr& box, double click_x) {
-			auto saved = derived().takeSnapshot();
-			derived().graph().moveComponent(box.get(), click_x);
-			commitSnapshot(std::move(saved));
+			requireBox(box);
+			transact([&] { derived().graph().moveComponent(box.get(), click_x); });
 		}
 
 		void moveComponentToLayer(const NodePtr& box, int top_layer) {
-			auto saved = derived().takeSnapshot();
-			derived().graph().moveComponentToLayer(box.get(), top_layer);
-			commitSnapshot(std::move(saved));
+			requireBox(box);
+			transact([&] { derived().graph().moveComponentToLayer(box.get(), top_layer); });
 		}
 
 		void moveComponent(const NodePtr& box, double click_x, int top_layer) {
-			auto saved = derived().takeSnapshot();
-			derived().graph().moveComponent(box.get(), click_x, top_layer);
-			commitSnapshot(std::move(saved));
+			requireBox(box);
+			transact([&] { derived().graph().moveComponent(box.get(), click_x, top_layer); });
 		}
 
 		void removeComponent(const NodePtr& box) {
-			auto saved = derived().takeSnapshot();
-			derived().graph().removeComponent(box.get());
-			commitSnapshot(std::move(saved));
+			requireBox(box);
+			transact([&] { derived().graph().removeComponent(box.get()); });
 		}
 
 		// ── minimizeCrossings ("Minimize (fast)") ───────────────────────────────────────
@@ -716,16 +674,11 @@ namespace app_logic {
 		// on_stage, if given, hears each step of the layout as it starts (from the
 		// thread running this; see GraphicalHypergraph::setLayoutStageListener).
 		int minimizeCrossings(const std::function<void(LayoutStage)>& on_stage = {}) {
-			auto saved = derived().takeSnapshot();
-			try {
+			return transact([&] {
 				int crossings = derived().graph().minimizeCrossings();
 				computeLayoutReporting(on_stage);
-				commitSnapshot(std::move(saved));
 				return crossings;
-			}
-			catch (...) {
-				throw;
-			}
+			});
 		}
 
 		// ── minimizeCrossingsInterruptible ("Minimize (slow)") ───────────────────
@@ -741,17 +694,12 @@ namespace app_logic {
 		// before a previously-armed call has actually started and returned.
 		int minimizeCrossingsInterruptible(MIPCancellationToken& token,
 			const std::function<void(LayoutStage)>& on_stage = {}) {
-			auto saved = derived().takeSnapshot();
-			try {
+			return transact([&] {
 				beginInterruptibleMIP(token);
 				int crossings = derived().graph().minimizeCrossings();
 				computeLayoutReporting(on_stage);
-				commitSnapshot(std::move(saved));
 				return crossings;
-			}
-			catch (...) {
-				throw;
-			}
+			});
 		}
 
 		// computeLayout(), telling on_stage (if any) each step as it starts.
@@ -788,25 +736,24 @@ namespace app_logic {
 		// the dummies the move makes counting at their guessed x (see placeAtX); in its
 		// own layer, relocateNodeInLayer decides. Moving a box reshapes the drawing, so
 		// it keeps the full solve budget (SolveBudget::full()); other edits get quick().
+		//
+		// Which of the two it is, is decided before anything changes (the layer
+		// the drop falls in, see layerForY): a move to another layer that fails
+		// half way must not go on as a move within the layer.
 		void relocateNode(const NodePtr& node, double new_x_coordinate, double new_y_coordinate) {
-			auto saved = derived().takeSnapshot();
-			std::set<int> mip_layers;
-			try {
+			requireBox(node);
+			transact([&] {
 				auto& graph = derived().graph();
-				graph.relocateNodeToLayer(node, new_y_coordinate, &mip_layers);
-				graph.placeAtX(node, new_x_coordinate, &mip_layers);
-				graph.computeLayout(mip_layers);
-			}
-			catch (const std::invalid_argument&) {
-				try {
-					derived().graph().relocateNodeInLayer(node, new_x_coordinate, &mip_layers);
-					derived().graph().computeLayout(mip_layers);
+				std::set<int> mip_layers;
+				if (graph.layerForY(new_y_coordinate) == node->getLayer()) {
+					graph.relocateNodeInLayer(node, new_x_coordinate, &mip_layers);
 				}
-				catch (...) { throw; }
-			}
-			catch (...) { throw; }
-
-			commitSnapshot(std::move(saved));
+				else {
+					graph.relocateNodeToLayer(node, new_y_coordinate, &mip_layers);
+					graph.placeAtX(node, new_x_coordinate, &mip_layers);
+				}
+				graph.computeLayout(mip_layers);
+			});
 		}
 
 		// -─ onMutated callback ───────────────────────────────────────────────────────
@@ -854,7 +801,71 @@ namespace app_logic {
 			inHistory(derived().future_);
 		}
 
+		// ── rollbackCount ─────────────────────────────────────────────────────────
+		//
+		// How many edits have failed and been rolled back (see transact). A
+		// rollback puts a copy of the graph in place of the live one, so whatever
+		// still points into the graph (the scene's items, a pending interaction)
+		// must be rebuilt when this changes. Until the next step is done, undone
+		// or redone, the editor keeps the failed graph's objects alive, so a view
+		// still drawing them (e.g. while an edit runs on another thread) reads
+		// valid memory.
+		std::uint64_t rollbackCount() const { return rollbacks_; }
+
 	protected:
+		// ── transact ──────────────────────────────────────────────────────────────
+		//
+		// Runs edit (a structural change of the live graph, with its layout) as
+		// one step of the history. On success the graph from before it is
+		// committed as the step's snapshot. If edit throws, the live graph goes
+		// back to exactly how it was before (that same snapshot) and the
+		// exception goes on: a failed edit never leaves a half-changed diagram.
+		template <typename Edit>
+		auto transact(Edit&& edit) -> std::invoke_result_t<Edit&> {
+			using Result = std::invoke_result_t<Edit&>;
+			auto saved = derived().takeSnapshot();
+			if constexpr (std::is_void_v<Result>) {
+				try { edit(); }
+				catch (...) { rollBackIfChanged(std::move(saved)); throw; }
+				commitSnapshot(std::move(saved));
+			}
+			else {
+				Result result{};
+				try { result = edit(); }
+				catch (...) { rollBackIfChanged(std::move(saved)); throw; }
+				commitSnapshot(std::move(saved));
+				return result;
+			}
+		}
+
+		// ── requireBox / requireConnection ────────────────────────────────────────
+		//
+		// The arguments of an edit, checked before it starts: a box must be a
+		// real box (not a dummy) of this diagram, and a connection one of its
+		// own. A null, foreign or stale pointer (from a copy the history has
+		// since replaced) is refused with std::invalid_argument instead of being
+		// linked into the graph. requireConnection returns the original
+		// connection, which is what the edits act on (a segment stands for it).
+		void requireBox(const NodePtr& node) const {
+			if (!node) throw std::invalid_argument(hypergraph_logic::text(LogicText::tr("La caja no puede ser nula.")));
+			const auto& layers = derived().graph().getLayers();
+			const auto layer = layers.find(node->getLayer());
+			const bool here = layer != layers.end()
+				&& std::find(layer->second.nodes.begin(), layer->second.nodes.end(), node) != layer->second.nodes.end();
+			if (!here || node->isDummy())
+				throw std::invalid_argument(hypergraph_logic::text(LogicText::tr("La caja no forma parte de este esquema.")));
+		}
+
+		HyperedgePtr requireConnection(const HyperedgePtr& edge) const {
+			if (!edge) throw std::invalid_argument(hypergraph_logic::text(LogicText::tr("La conexión no puede ser nula.")));
+			const HyperedgePtr origin = edge->isSegment() ? edge->getOrigin().lock() : edge;
+			const auto all = derived().graph().getAllHyperedges();
+			if (!origin || std::find(all.begin(), all.end(), edge) == all.end()
+				|| (origin != edge && std::find(all.begin(), all.end(), origin) == all.end()))
+				throw std::invalid_argument(hypergraph_logic::text(LogicText::tr("La conexión no forma parte de este esquema.")));
+			return origin;
+		}
+
 		// ── commitSnapshot ────────────────────────────────────────────────────────
 		//
 		// Records a structural change: snapshot is the graph as it was before it.
@@ -964,9 +975,67 @@ namespace app_logic {
 
 		// ── History bookkeeping ───────────────────────────────────────────────────
 
+		// Puts saved (the graph from before a failed edit) back as the live graph,
+		// unless the edit failed before changing anything (most refusals are
+		// checks made first): then the live graph stays, and with it every
+		// pointer into it the caller holds. The failed graph is kept until the
+		// next step (see rollbackCount). The state id does not change: the graph
+		// is the one it was.
+		template <typename Snapshot>
+		void rollBackIfChanged(Snapshot&& saved) {
+			if (sameGraphs(derived().graph(), liveOf(saved))) return;
+			derived().rollBackTo(std::forward<Snapshot>(saved));
+			++rollbacks_;
+		}
+
+		// Whether a and b hold the same diagram: the same text (boxes,
+		// connections, layers, equivalences and layout; see toJSON) and the same
+		// parent and child links, which the text leaves out. Anything that cannot
+		// even be written counts as changed.
+		template <typename Graph>
+		static bool sameGraphs(const Graph& a, const Graph& b) {
+			try {
+				json ja, jb;
+				a.toJSON(ja);
+				b.toJSON(jb);
+				if (ja != jb) return false;
+				return links(a) == links(b);
+			}
+			catch (...) {
+				return false;
+			}
+		}
+
+		// Every box's parents and children (each sorted: a copy may list them in
+		// another order), as positions in getAllNodes(); -1 is a box outside it.
+		static std::vector<std::pair<std::vector<int>, std::vector<int>>> links(const GraphicalHypergraph& g) {
+			const auto nodes = g.getAllNodes();
+			std::unordered_map<const Node*, int> index;
+			for (size_t i = 0; i < nodes.size(); ++i) index[nodes[i].get()] = static_cast<int>(i);
+			auto positions = [&](const std::vector<NodePtr>& others) {
+				std::vector<int> result;
+				for (const auto& o : others) {
+					const auto it = index.find(o.get());
+					result.push_back(it == index.end() ? -1 : it->second);
+				}
+				std::sort(result.begin(), result.end());
+				return result;
+			};
+			std::vector<std::pair<std::vector<int>, std::vector<int>>> result;
+			for (const auto& n : nodes) result.push_back({ positions(n->getParents()), positions(n->getChildren()) });
+			return result;
+		}
+
+		// The graph a snapshot holds, with its own type (the joint's toJSON
+		// writes more than a plain graph's).
+		static const GraphicalHypergraph& liveOf(const GraphicalHypergraph& snapshot) { return snapshot; }
+		template <typename Graph>
+		static const Graph& liveOf(const std::unique_ptr<Graph>& snapshot) { return *snapshot; }
+
 		// Gives the editor a new state and puts entry on top of the undo stack.
 		template <typename Entry>
 		void push(Entry&& entry) {
+			derived().rolled_back_.clear();
 			entry.before = state_;
 			state_ = ++last_state_;
 			entry.after = state_;
@@ -987,6 +1056,7 @@ namespace app_logic {
 		void step(Stack& from, Stack& to, bool undoing) {
 			if (from.empty())
 				throw std::logic_error(undoing ? hypergraph_logic::text(LogicText::tr("No hay nada que deshacer.")) : hypergraph_logic::text(LogicText::tr("No hay nada que rehacer.")));
+			derived().rolled_back_.clear();
 			auto& entry = from.back();
 			if (auto* local = std::get_if<LocalChange>(&entry.change)) {
 				GraphicalHypergraph& g = derived().graph();
@@ -1028,6 +1098,7 @@ namespace app_logic {
 		std::uint64_t state_ = 0;
 		std::uint64_t saved_state_ = 0;
 		std::uint64_t last_state_ = 0;
+		std::uint64_t rollbacks_ = 0; // see rollbackCount
 	};
 
 } // namespace app_logic

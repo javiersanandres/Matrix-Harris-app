@@ -86,6 +86,7 @@ QToolButton#miniatureZoom:hover { background: #EEF0FF; border-color: #C7C9F9; }
         }
         name_label_ = new QLabel(name_box_);
         name_label_->setObjectName("tabName");
+        name_label_->setTextFormat(Qt::PlainText); // the diagram's name as typed, never as HTML
         name_label_->setFixedHeight(NAME_HEIGHT);
         name_label_->installEventFilter(this);
         centred->addWidget(name_label_);

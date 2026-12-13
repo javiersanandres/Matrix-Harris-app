@@ -111,8 +111,15 @@ target_link_libraries(hypergraph
 # Gurobi is not linked: GurobiRuntime.cpp finds whatever version is installed
 # at run time and loads it (see GurobiRuntime.h), so building needs no Gurobi
 # SDK and the program runs, and falls back to HiGHS, without Gurobi. Loading
-# it needs the platform's dynamic-loading library (none on Windows).
+# it needs the platform's dynamic-loading library (none on Windows). Checking
+# the library's signature before loading it needs WinTrust and Crypt32 on
+# Windows, and the Security and CoreFoundation frameworks on macOS.
 target_link_libraries(hypergraph PRIVATE ${CMAKE_DL_LIBS})
+if(WIN32)
+    target_link_libraries(hypergraph PRIVATE wintrust crypt32)
+elseif(APPLE)
+    target_link_libraries(hypergraph PRIVATE "-framework Security" "-framework CoreFoundation")
+endif()
 
 
 # ============================================================================
@@ -165,10 +172,6 @@ target_link_libraries(graphical_hypergraph
         highs::highs
 )
 
-# Enable BK_TEST when building tests
-if(BUILD_TESTING)
-    target_compile_definitions(graphical_hypergraph PRIVATE BK_TEST JGH_TEST)
-endif()
 
 # Keep the analysis separate from the core libraries.
 add_subdirectory(implementationAnalysis/minimizeCrossings)

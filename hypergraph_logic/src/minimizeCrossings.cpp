@@ -122,47 +122,28 @@ namespace sifting_internal {
 
 	// ── Chain detection ───────────────────────────────────────────────────────────
 
-	bool GlobalSifter::isDummyChainStart(Node* n) {
-		if (!n->isDummy()) return false;
-		auto children = n->getChildren();
-		if (children.size() != 1) return false;
-		Node* child = children[0].get();
-		if (!child->isDummy()) return false;
-		auto child_parents = child->getParents();
-		return child_parents.size() == 1 && child_parents[0].get() == n;
+	int GlobalSifter::nextInChain(int g1) const {
+		auto isDummy = [&](int idx) {
+			const Node* n = S_.g1_nodes[idx].original;
+			return n != nullptr && n->isDummy();
+		};
+		if (!isDummy(g1) || S_.g1_out[g1].size() != 1) return -1;
+		const int hub = S_.g1_out[g1][0];
+		if (S_.g1_in[hub].size() != 1 || S_.g1_out[hub].size() != 1) return -1;
+		const int next = S_.g1_out[hub][0];
+		if (!isDummy(next) || S_.g1_in[next].size() != 1) return -1;
+		return next;
 	}
 
 	std::vector<int> GlobalSifter::collectChainG1Nodes(int start_g1, std::unordered_set<int>& visited) const {
-		std::vector<int> chain;
-		chain.push_back(start_g1);
-		auto children = S_.g1_nodes[start_g1].original->getChildren();
-		Node* current = children[0].get(); // We already know this is the only child.
-
-		// The child might be outside our G1 window (beyond end_layer_+1) if the chain
-		// was truncated; guard against a missing node_to_g1 entry.
-		auto it = S_.node_to_g1.find(current);
-		if (it == S_.node_to_g1.end()) return chain;
-		int curr_id = it->second;
-
-		while (true) {
-			// Add the hub node between the current and the previous dummy.
-			if (S_.g1_in[curr_id].empty()) break; // Hub not in G1 window.
-			int hub_id = S_.g1_in[curr_id][0];
-			visited.insert(hub_id);
-			chain.push_back(hub_id);
-
-			// Add the current dummy node.
-			visited.insert(curr_id);
-			chain.push_back(curr_id);
-
-			// Check if we can keep extending the chain.
-			if (!isDummyChainStart(current)) break;
-
-			children = current->getChildren();
-			current = children[0].get();
-			auto jt = S_.node_to_g1.find(current);
-			if (jt == S_.node_to_g1.end()) break; // Next node outside G1 window.
-			curr_id = jt->second;
+		std::vector<int> chain{ start_g1 };
+		visited.insert(start_g1);
+		for (int curr = start_g1, next; (next = nextInChain(curr)) >= 0; curr = next) {
+			const int hub = S_.g1_out[curr][0];
+			visited.insert(hub);
+			visited.insert(next);
+			chain.push_back(hub);
+			chain.push_back(next);
 		}
 		return chain;
 	}
@@ -176,7 +157,7 @@ namespace sifting_internal {
 		for (int idx = 0; idx < ng_size; idx++) {
 			if (visited.count(idx)) continue;
 			const auto& node = S_.g1_nodes[idx];
-			if (node.original == nullptr || !node.original->isDummy() || !isDummyChainStart(node.original)) {
+			if (nextInChain(idx) < 0) {
 				int bid = static_cast<int>(S_.blocks.size());
 				S_.g1_nodes[idx].block_id = bid;
 				S_.blocks.emplace_back(std::vector<int>{idx});
@@ -395,10 +376,12 @@ namespace sifting_internal {
 			for (int hub : S_.g1_in[S_.node_to_g1.at(lower[i].get())]) {
 				for (int u : S_.g1_in[hub]) {
 					Node* parent = S_.g1_nodes[u].original;
+					auto found = upper_pos.find(parent);
+					if (found == upper_pos.end()) continue;
 					bool follower = followers.count(parent) > 0;
 					const double w = follower ? FOLLOW_WEIGHT : 1.0;
 					follows[i] |= follower;
-					sum += w * upper_pos.at(parent);
+					sum += w * found->second;
 					weight += w;
 				}
 			}
@@ -459,14 +442,19 @@ namespace sifting_internal {
 			HubKey key{ 0.0, INT_MAX, INT_MAX };
 			double sum = 0.0;
 			int count = 0;
+			// Every end is expected in its row; one that is not just does not weigh.
 			for (int p : S_.g1_in[hub]) {
-				const int pos = upper_pos.at(S_.g1_nodes[p].original);
+				auto found = upper_pos.find(S_.g1_nodes[p].original);
+				if (found == upper_pos.end()) continue;
+				const int pos = found->second;
 				key.min_parent = std::min(key.min_parent, pos);
 				sum += (pos + 0.5) / upper_size;
 				++count;
 			}
 			for (int c : S_.g1_out[hub]) {
-				const int pos = lower_pos.at(S_.g1_nodes[c].original);
+				auto found = lower_pos.find(S_.g1_nodes[c].original);
+				if (found == lower_pos.end()) continue;
+				const int pos = found->second;
 				key.min_child = std::min(key.min_child, pos);
 				sum += (pos + 0.5) / lower_size;
 				++count;
@@ -724,11 +712,14 @@ namespace sifting_internal {
 				Block& pb = S_.blocks[pb_id];
 				int j = static_cast<int>(pb.N_plus.size());
 				pb.N_plus.push_back(blk.upper());
-				if (S_.pi[bid] < S_.pi[pb_id]) {
+				// The pair is cached by whichever of the two blocks comes first in B; a
+				// missing entry (never expected) is cached rather than read.
+				auto seen = cache.find({ bid, pb_id });
+				if (S_.pi[bid] < S_.pi[pb_id] || seen == cache.end()) {
 					cache[{bid, pb_id}] = j;
 				}
 				else {
-					int p = cache.at({ bid, pb_id });
+					int p = seen->second;
 					pb.I_plus[j] = p;
 					blk.I_minus[p] = j;
 				}
@@ -739,11 +730,12 @@ namespace sifting_internal {
 				Block& cb = S_.blocks[cb_id];
 				int j = static_cast<int>(cb.N_minus.size());
 				cb.N_minus.push_back(blk.lower());
-				if (S_.pi[bid] < S_.pi[cb_id]) {
+				auto seen = cache.find({ bid, cb_id });
+				if (S_.pi[bid] < S_.pi[cb_id] || seen == cache.end()) {
 					cache[{bid, cb_id}] = j;
 				}
 				else {
-					int p = cache.at({ bid, cb_id });
+					int p = seen->second;
 					cb.I_minus[j] = p;
 					blk.I_plus[p] = j;
 				}

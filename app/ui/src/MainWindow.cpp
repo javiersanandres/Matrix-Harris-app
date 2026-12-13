@@ -639,6 +639,7 @@ QToolButton#helpButton:hover { background: #EEF0FF; border-color: #6366F1; }
                         onGraphChanged();
                     }
                     catch (const std::exception& e) {
+                        joint_scene_->catchUpWithRollbacks();
                         dialogs::showError(this, Tr::tr("No se ha podido añadir el esquema"),
                             QString::fromStdString(e.what()));
                     }
@@ -738,7 +739,7 @@ QToolButton#helpButton:hover { background: #EEF0FF; border-color: #6366F1; }
 
         DiagramScene* active = activeScene();
         if (active) active->cancelInteraction();
-        const auto from = active ? active->nodeCenters() : std::unordered_map<hypergraph_logic::Node*, QPointF>();
+        const auto from = active ? active->nodeCenters() : DiagramScene::NodeCenters();
         project_->setSettings(next, existing);
 
         // Every diagram and the joint changed; the one on show glides into its new shape.
@@ -935,7 +936,7 @@ QToolButton#helpButton:hover { background: #EEF0FF; border-color: #6366F1; }
     void MainWindow::onAbrirProyecto() {
         if (refuseDuringTutorial()) return;
         const QString start = project_->getFilePath().empty() ? QString()
-            : QFileInfo(QString::fromStdString(project_->getFilePath().string())).absolutePath();
+            : QFileInfo(QString::fromStdWString(project_->getFilePath().wstring())).absolutePath();
         const QString path = QFileDialog::getOpenFileName(
             this, Tr::tr("Abrir proyecto"), start, projectFilter());
         if (!path.isEmpty()) openProject(path);
@@ -949,12 +950,27 @@ QToolButton#helpButton:hover { background: #EEF0FF; border-color: #6366F1; }
             forgetRecentProject(path);
             return;
         }
+        // Paths go to the library as wide strings: a std::string would be read
+        // in the ANSI code page, which mangles accents (a folder named José).
+        const std::filesystem::path file(path.toStdWString());
+
+        // The file is checked before the open project is closed, so a file that
+        // cannot be opened leaves it as it was.
+        try {
+            Project::check(file);
+        }
+        catch (const std::exception& e) {
+            dialogs::showError(this, Tr::tr("No se ha podido abrir el proyecto"),
+                Tr::tr("«%1» no es un proyecto válido del Taller Matrix Harris.\n\n%2")
+                    .arg(QFileInfo(path).fileName(), QString::fromStdString(e.what())));
+            return;
+        }
         if (!mayContinue()) return;
 
         teardownProject();
         project_.reset(); // only one project (and joint graph) may exist at a time
         try {
-            adoptProject(Project::load(path.toStdString()));
+            adoptProject(Project::load(file));
             rememberRecentProject(path);
             statusBar()->showMessage(Tr::tr("Proyecto abierto: %1").arg(QFileInfo(path).fileName()), 3000);
         }
@@ -978,13 +994,13 @@ QToolButton#helpButton:hover { background: #EEF0FF; border-color: #6366F1; }
     bool MainWindow::saveWithPath() {
         const QString suggested = project_->getFilePath().empty()
             ? QString::fromStdString(project_->getName()) + ".json"
-            : QString::fromStdString(project_->getFilePath().string());
+            : QString::fromStdWString(project_->getFilePath().wstring());
         const QString path = QFileDialog::getSaveFileName(
             this, Tr::tr("Guardar proyecto"), suggested, projectFilter());
         if (path.isEmpty()) return false;
         try {
             project_->setName(QFileInfo(path).completeBaseName().toStdString());
-            project_->save(path.toStdString());
+            project_->save(std::filesystem::path(path.toStdWString()));
             rememberRecentProject(path);
             updateWindowTitle();
             statusBar()->showMessage(Tr::tr("Proyecto guardado en %1").arg(QFileInfo(path).fileName()), 3000);
@@ -1184,7 +1200,7 @@ QToolButton#exportOption:checked { border: 2px solid #6366F1; background: #EEF0F
 
     QString MainWindow::defaultExportFolder() const {
         if (!project_->getFilePath().empty())
-            return QFileInfo(QString::fromStdString(project_->getFilePath().string())).absolutePath();
+            return QFileInfo(QString::fromStdWString(project_->getFilePath().wstring())).absolutePath();
         return QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation);
     }
 
@@ -1450,6 +1466,8 @@ QToolButton#exportOption:checked { border: 2px solid #6366F1; background: #EEF0F
             onGraphChanged();
         }
         catch (const std::exception& e) {
+            if (idx == -1) joint_scene_->catchUpWithRollbacks();
+            else           scenes_[idx]->catchUpWithRollbacks();
             dialogs::showError(this, Tr::tr("No se han podido minimizar los cruces"),
                 QString::fromStdString(e.what()));
         }

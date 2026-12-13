@@ -108,6 +108,12 @@ namespace ui {
         // editor mutation and on first construction.
         void rebuild();
 
+        // Rebuilds the items if an edit has been rolled back since they were
+        // last built: a rollback puts a copy of the graph in place of the one
+        // the items point into (see HypergraphEditorBase::rollbackCount). For
+        // whoever catches a failed edit; showError does it itself.
+        void catchUpWithRollbacks();
+
         // Cancel any pending two-step interaction and return to Idle.
         void cancelInteraction();
 
@@ -142,13 +148,21 @@ namespace ui {
 
         // ── Layout transitions ────────────────────────────────────────────────────
         //
-        // Where every box is drawn right now (centre, scene coordinates).
-        std::unordered_map<hypergraph_logic::Node*, QPointF> nodeCenters() const;
+        // Where every box is drawn right now (centre, scene coordinates), and
+        // enough to find the same boxes again if a failed edit puts a copy of the
+        // graph in place of this one (see HypergraphEditorBase::rollbackCount).
+        struct NodeCenters {
+            std::unordered_map<hypergraph_logic::Node*, QPointF> centers;
+            std::vector<hypergraph_logic::Node*> order; // the graph's boxes, as getAllNodes() lists them
+            std::uint64_t state = 0;                    // the editor's stateId() then
+            std::uint64_t rollbacks = 0;                // and its rollbackCount()
+        };
+        NodeCenters nodeCenters() const;
 
         // rebuild(), then every box glides from where it was drawn in `from` to
         // its new place, boxes that did not exist fade in, and the connections
         // of anything that moved fade back in once the boxes are nearly there.
-        void rebuildAnimated(const std::unordered_map<hypergraph_logic::Node*, QPointF>& from);
+        void rebuildAnimated(const NodeCenters& from);
 
         // ── Moving a whole piece of the diagram ───────────────────────────────────
         //
@@ -383,8 +397,15 @@ namespace ui {
 
         void initialise();
 
-        // Show error message from a caught exception.
+        // Show error message from a caught exception. A failed edit puts a
+        // copy of the graph back (see HypergraphEditorBase::rollbackCount), so
+        // the items are rebuilt from it first: theirs point into the graph that
+        // was given up.
         void showError(const std::exception& e);
+
+        std::uint64_t rollbackCount() const;
+        std::uint64_t stateId() const;
+        std::uint64_t built_at_rollback_ = 0; // rollbackCount() at the last rebuild
 
         // The nodes that operation `state` could take as its second node, given
         // its first node and/or connection.

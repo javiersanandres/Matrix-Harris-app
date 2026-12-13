@@ -266,7 +266,7 @@ namespace hypergraph_logic {
 		//   - parent_layer < child_layer:      the child stays where it is, but the edge is long and
 		//                                      must be split with dummy nodes through intermediate layers.
 		//   - parent_layer >= child_layer:     the child must be pushed to parent_layer + 1, triggering
-		//                                      applyRelocationAndPropagate for it and all its descendants.
+		//                                      relocateNodes for it and all its descendants.
 		//
 		// Crossing minimization strategy after the structural changes:
 		//   - Short edge: no minimization needed, the new edge fits without creating new nodes.
@@ -312,7 +312,7 @@ namespace hypergraph_logic {
 		// Rejects self-connections and cycles, and checks for redundancy similarly to addSourceToEdge.
 		//
 		// After adding the target, if its current layer is shallower than max(source layers) + 1,
-		// it must be relocated downward via applyRelocationAndPropagate; otherwise the edge is
+		// it must be relocated downward via relocateNodes; otherwise the edge is
 		// re-evaluated for shortness and split if necessary.
 		//
 		// Crossing minimization strategy mirrors addSourceToEdge exactly:
@@ -383,7 +383,14 @@ namespace hypergraph_logic {
 		// When relocation is true and at least one node actually moves, global sifting (10 rounds)
 		// is run from the shallowest new parent layer + 1 among all relocated targets.
 		//
-		void removeSourcesFromHyperedge(const HyperedgePtr& edge, const std::unordered_set<Node*>& sources_to_remove, bool relocation, std::set<int>* out_altered_layers = nullptr);
+		// clean_up controls whether the layers left empty are closed up at the end (cleanUp). A
+		// caller that takes an edge apart to build others in its place (createNodeInEdge, a source
+		// or target joining an edge, removing a box or a connection, trimming implied connections)
+		// passes false and calls cleanUp itself once they are placed: they may cross those layers
+		// again, and closing them in between would move every box below up for nothing, the
+		// layer it was placed on (desired layer) with it.
+		//
+		void removeSourcesFromHyperedge(const HyperedgePtr& edge, const std::unordered_set<Node*>& sources_to_remove, bool relocation, std::set<int>* out_altered_layers = nullptr, bool clean_up = true);
 
 		// ── removeTargetsFromHyperedge ────────────────────────────────────────────────────────────────
 		//
@@ -399,7 +406,9 @@ namespace hypergraph_logic {
 		// When relocation is true and at least one node actually moves, global sifting (10 rounds)
 		// is run from the shallowest new parent layer + 1 among all relocated targets.
 		//
-		void removeTargetsFromHyperedge(const HyperedgePtr& original_edge, const std::unordered_set<Node*>& targets_to_remove, bool relocation, std::set<int>* out_altered_layers = nullptr);
+		// clean_up: as in removeSourcesFromHyperedge.
+		//
+		void removeTargetsFromHyperedge(const HyperedgePtr& original_edge, const std::unordered_set<Node*>& targets_to_remove, bool relocation, std::set<int>* out_altered_layers = nullptr, bool clean_up = true);
 
 		// ============================================================================
 		// Node fusion management
@@ -926,6 +935,15 @@ namespace hypergraph_logic {
 		//
 		void settleAndMinimizeIfSplit(const HyperedgePtr& edge, LayerSpan* out_new_layers = nullptr, std::set<int>* out_altered_layers = nullptr);
 
+		// ── minimizeIfSplit ───────────────────────────────────────────────────────────────────────────
+		//
+		// The second half of settleAndMinimizeIfSplit, for an edge settled earlier: if it is split,
+		// its dummy nodes are placed via minimizeCrossingsForNodes, over the layers they span (and
+		// its real sources' too, with include_real_sources). For the edits that settle every edge
+		// first and close up the layers left empty (cleanUp) before sifting anything.
+		//
+		void minimizeIfSplit(const HyperedgePtr& edge, bool include_real_sources = true);
+
 		// ── collapseToShortLayer ──────────────────────────────────────────────────────────────────────
 		//
 		// Used when an existing (possibly already-split) edge has just become short again after losing
@@ -1138,16 +1156,30 @@ namespace hypergraph_logic {
 		//
 		int resolveTargetLayer(const NodePtr& node);
 
+		// Records a box's desired layer (see relocateNodeToLayer) without moving it: for
+		// subclasses, which Node does not let set it directly. relocateNodes then moves it.
+		static void setDesiredLayerOf(Node& node, int desired_layer) noexcept { node.setDesiredLayer(desired_layer); }
+
 		// ── relocateNodes ────────────────────────────────────────────────────────────────────────────
 		//
-		// Determines whether any of the given nodes are sitting at a layer that disagrees with the
-		// layer resolveTargetLayer computes for them (the depth rule, or a valid desired_layer
-		// override — see resolveTargetLayer). Any node that needs to move is collected and handed
-		// off to applyRelocationAndPropagate.
+		// `nodes` are boxes whose parents or desired layer the caller may just have changed. Each
+		// box belongs at the layer resolveTargetLayer computes for it (the depth rule, or a valid
+		// desired_layer override); if none of `nodes` is off that layer, nothing happens and it
+		// returns false. Otherwise, in two phases:
 		//
-		// Returns true if at least one relocation was performed, false otherwise.
-		// Callers use this return value to skip redundant edge-splitting when the targets of a newly
-		// created edge have already been moved by relocation.
+		//   Phase 1 – Layers: `nodes` and everything hanging from them, each chain of equivalent
+		//     boxes as one unit (its members share a layer), are settled in topological order:
+		//     a unit only after every unit it hangs from, so its layer is computed from where its
+		//     parents finally are. A unit is looked at if it is one of `nodes` or a unit it hangs
+		//     from moved, and moves at most once, all its members together.
+		//
+		//   Phase 2 – Lines: every original edge that starts or ends at a box that moved, or at
+		//     one of `nodes`, is placed again or re-split (resettleEdge); then the chains are
+		//     gathered and cleanUp closes the layers left empty.
+		//
+		// Returns true if at least one box changed layer. Callers use this return value to skip
+		// redundant edge-splitting when the targets of a newly created edge have already been
+		// placed by the relocation.
 		//
 		bool relocateNodes(const std::vector<NodePtr>& nodes, LayerSpan* out_new_layers = nullptr, std::set<int>* out_altered_layers = nullptr);
 
@@ -1182,33 +1214,6 @@ namespace hypergraph_logic {
 		//
 		void renumberLayersFrom(int from_layer);
 
-		// ── applyRelocationAndPropagate ───────────────────────────────────────────────────────────────
-		//
-		// Moves each node in the relocation list to its new target layer and then propagates
-		// the structural consequences through three phases:
-		//
-		//   Phase 1 – Move nodes and fix incoming edges:
-		//     All relocated nodes are moved in LayerData. Every original edge that has a relocated
-		//     node as a target is re-evaluated: if it is now short it is placed at the correct layer
-		//     (dissolving any old segments); if it is still long it is re-split.
-		//
-		//   Phase 2 – Propagate depth changes to descendants:
-		//     All descendants of the relocated nodes are collected. For each descendant, its target
-		//     layer is computed via resolveTargetLayer (the depth rule, or the descendant's own valid
-		//     desired_layer override — see resolveTargetLayer). Any descendant whose target layer no
-		//     longer matches its current layer is moved there; a descendant carrying its own valid
-		//     override that already satisfies invariant (1) is left in place rather than being forced
-		//     back onto the plain depth rule. Nodes are processed in ascending layer order so that
-		//     when a node is re-evaluated all of its parents have already been updated.
-		//
-		//   Phase 3 – Rebuild edges for affected descendants:
-		//     Every original edge that touches a node whose layer actually changed in Phase 2 is
-		//     re-evaluated for shortness and split or relocated as needed.
-		//
-		// A cleanUp call at the end removes any layers that have become empty.
-		//
-		void applyRelocationAndPropagate(const std::vector<std::pair<NodePtr, int>>& relocations, LayerSpan* out_new_layers = nullptr, std::set<int>* out_altered_layers = nullptr);
-
 		// ── compactLayerNumbers ─────────────────────────────────────────────────────────
 		//
 		// Re-ranks every existing layer key to be dense and 0-based: the shallowest layer present
@@ -1227,7 +1232,10 @@ namespace hypergraph_logic {
 		// empty. Called after structural modifications to prevent the layer map from accumulating
 		// stale entries for layers that no longer contain any content.
 		//
-		void cleanUp();
+		// Layer numbers taken before it are renumbered with the layers: `span` (to the layers it
+		// still covers; empty if none is left) and `altered` (an erased layer is dropped from it).
+		//
+		void cleanUp(LayerSpan* span = nullptr, std::set<int>* altered = nullptr);
 
 		// ── parentIsInAncestors ───────────────────────────────────────────────────────────────────────
 		//

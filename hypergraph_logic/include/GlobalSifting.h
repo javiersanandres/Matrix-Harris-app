@@ -324,11 +324,13 @@ namespace sifting_internal {
 
 		// ── Chain detection ───────────────────────────────────────────────────────
 		//
-		// A dummy chain starts at a dummy node with exactly one child that is also a
-		// dummy and whose only parent is this node. The hubs in between the dummies
-		// in the chain are also considered part of the block and they are guarenteed
-		// to satisfy the same condition.
-		static bool isDummyChainStart(Node* n);
+		// A dummy chain links dummies through hubs with one edge in and one edge out:
+		// the dummy has a single hub below, that hub has this dummy as its only source
+		// and a single target, and that target is a dummy whose only hub above is this
+		// one. The test reads G1 itself (not the nodes' parent and child links), so a
+		// block's G1 edges always run from its lowest node and into its highest one.
+		// Returns the next dummy's G1 index, or -1 when the chain stops at g1.
+		int nextInChain(int g1) const;
 
 		std::vector<int> collectChainG1Nodes(int start_g1, std::unordered_set<int>& visited) const;
 

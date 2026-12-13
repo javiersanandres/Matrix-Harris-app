@@ -1,8 +1,10 @@
 #include "Project.h"
 
 #include <nlohmann/json.hpp>
+#include <filesystem>
 #include <fstream>
 #include <stdexcept>
+#include <system_error>
 #include <algorithm>
 #include "Text.h"
 
@@ -11,6 +13,30 @@ using json = nlohmann::json;
 namespace app_logic {
 
 	using namespace hypergraph_logic;
+
+	namespace {
+		// A path for a message, in UTF-8 whatever characters it has
+		// (path::string() converts to the ANSI code page, and throws on a name
+		// it cannot hold, such as one in Greek on a Spanish Windows).
+		std::string pathText(const std::filesystem::path& path) {
+			const std::u8string text = path.u8string();
+			return std::string(text.begin(), text.end());
+		}
+
+		// The project file at path, parsed. Throws std::runtime_error, with a
+		// message for the user, if it cannot be read or is not JSON.
+		json readProjectFile(const std::filesystem::path& path) {
+			std::ifstream in(path);
+			if (!in.is_open())
+				throw std::runtime_error(hypergraph_logic::text(LogicText::tr("No se puede abrir el archivo: %1"), pathText(path)));
+			json j;
+			try { in >> j; }
+			catch (const json::parse_error& e) {
+				throw std::runtime_error(hypergraph_logic::text(LogicText::tr("El archivo del proyecto está dañado: %1"), e.what()));
+			}
+			return j;
+		}
+	}
 
 	// ============================================================================
 	// Construction
@@ -464,11 +490,41 @@ namespace app_logic {
 		j["recent_colours"] = std::move(colours);
 		settings_->toJSON(j);
 
-		std::ofstream out(path);
-		if (!out.is_open())
+		// The text first: nothing is written unless all of it is ready. A name
+		// that is not valid UTF-8 (only possible through the library's API) is
+		// written with U+FFFD in place of its bad bytes rather than failing.
+		const std::string text = j.dump(2, ' ', false, json::error_handler_t::replace);
+
+		// Written beside the file, then put in its place (std::filesystem::rename
+		// replaces the old file in one step): a failure on the way leaves the
+		// previous file untouched.
+		std::filesystem::path temporary = path;
+		temporary += ".tmp";
+		auto fail = [&] {
+			std::error_code ignored;
+			std::filesystem::remove(temporary, ignored);
 			throw std::runtime_error(
-				hypergraph_logic::text(LogicText::tr("No se puede abrir el archivo: %1"), path.string()));
-		out << j.dump(2);
+				hypergraph_logic::text(LogicText::tr("No se puede abrir el archivo: %1"), pathText(path)));
+		};
+		// The rename would replace even a file marked read-only, which writing to
+		// it never did: such a file is the user's way of keeping it as it is.
+		{
+			std::error_code ec;
+			const auto status = std::filesystem::status(path, ec);
+			if (!ec && std::filesystem::exists(status)
+				&& (status.permissions() & std::filesystem::perms::owner_write) == std::filesystem::perms::none)
+				fail();
+		}
+		{
+			std::ofstream out(temporary, std::ios::out | std::ios::trunc);
+			if (!out.is_open()) fail();
+			out << text;
+			out.flush();
+			if (!out) { out.close(); fail(); }
+		}
+		std::error_code renamed;
+		std::filesystem::rename(temporary, path, renamed);
+		if (renamed) fail();
 
 		file_path_ = path;
 		unsaved_changes_ = false;
@@ -488,16 +544,28 @@ namespace app_logic {
 	// load
 	// ============================================================================
 
-	std::unique_ptr<Project> Project::load(const std::filesystem::path& path) {
-		std::ifstream in(path);
-		if (!in.is_open())
-			throw std::runtime_error(hypergraph_logic::text(LogicText::tr("No se puede abrir el archivo: %1"), path.string()));
-
-		json j;
-		try { in >> j; }
-		catch (const json::parse_error& e) {
-			throw std::runtime_error(hypergraph_logic::text(LogicText::tr("El archivo del proyecto está dañado: %1"), e.what()));
+	void Project::check(const std::filesystem::path& path) {
+		const json j = readProjectFile(path);
+		j.at("name").get<std::string>();
+		const ProjectSettings settings = ProjectSettings::fromJSON(j);
+		// GraphicalHypergraph::fromJSON refuses a graph that is not well formed;
+		// the joint is checked as a plain graph (its own fromJSON would need the
+		// joint slot, which the open project holds).
+		for (const auto& dj : j.at("diagrams")) GraphicalHypergraph::fromJSON(dj, settings.layout);
+		GraphicalHypergraph::fromJSON(j.at("joint"), settings.layout);
+		if (j.contains("recent_colours")) {
+			for (const auto& c : j.at("recent_colours")) {
+				try { colorFromHex(c.get<std::string>()); }
+				catch (const std::invalid_argument& e) {
+					throw std::runtime_error(hypergraph_logic::text(LogicText::tr("El archivo del proyecto está dañado: %1"), e.what()));
+				}
+			}
 		}
+		j.at("active_index").get<int>();
+	}
+
+	std::unique_ptr<Project> Project::load(const std::filesystem::path& path) {
+		const json j = readProjectFile(path);
 
 		auto p = std::make_unique<Project>(j.at("name").get<std::string>());
 		p->editors_.clear();
@@ -508,16 +576,24 @@ namespace app_logic {
 
 		// The file carries the full layout of every diagram: open them as they
 		// were saved, without laying them out again.
+		// (A graph saved with no layout at all, which fromJSON accepts, is laid
+		// out: the editors draw what they are given.)
+		auto initialLayout = [](const GraphicalHypergraph& g) {
+			return g.getLayerLayout().empty() && !g.getAllNodes().empty() ? InitialLayout::Compute : InitialLayout::Keep;
+		};
 		for (const auto& dj : j.at("diagrams")) {
-			auto gh = GraphicalHypergraph::fromJSON(dj);
-			p->editors_.emplace_back(std::make_unique<HypergraphEditor>(
-				std::move(gh), InitialLayout::Keep));
+			// With the project's settings: a layout drawn with them is kept, and
+			// following the project (follow) does not lay it out again.
+			auto gh = GraphicalHypergraph::fromJSON(dj, p->settings_->layout);
+			const InitialLayout layout = initialLayout(gh);
+			p->editors_.emplace_back(std::make_unique<HypergraphEditor>(std::move(gh), layout));
 			p->follow(*p->editors_.back());
 		}
 
 		p->joint_editor_.reset();
-		p->joint_editor_ = std::make_unique<JointHypergraphEditor>(
-			JointGraphicalHypergraph::fromJSON(j.at("joint")), InitialLayout::Keep);
+		auto joint = JointGraphicalHypergraph::fromJSON(j.at("joint"), p->settings_->layout);
+		const InitialLayout joint_layout = initialLayout(*joint);
+		p->joint_editor_ = std::make_unique<JointHypergraphEditor>(std::move(joint), joint_layout);
 		p->follow(*p->joint_editor_);
 		p->syncJointNames(); // files saved before the joint followed renames
 
@@ -533,7 +609,11 @@ namespace app_logic {
 			}
 		}
 
-		p->active_index_ = j.at("active_index").get<int>();
+		// -1 is the joint; a damaged file may hold anything else, which would
+		// later index outside the diagrams.
+		const int active = j.at("active_index").get<int>();
+		const int diagrams = static_cast<int>(p->editors_.size());
+		p->active_index_ = (active >= -1 && active < diagrams) ? active : (diagrams > 0 ? 0 : -1);
 		p->file_path_ = path;
 		p->forgetHistory();
 

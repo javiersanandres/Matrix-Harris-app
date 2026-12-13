@@ -182,6 +182,7 @@ QPushButton#secondary:hover { background: #F1F2F7; }
         text_column_->setSpacing(6);
         auto* t = new QLabel(title, card);
         t->setObjectName("dialogTitle");
+        t->setTextFormat(Qt::PlainText); // titles and messages can quote names typed by the user
         t->setWordWrap(true);
         t->setMinimumWidth(280);
         t->setMaximumWidth(440);
@@ -226,6 +227,7 @@ QPushButton#secondary:hover { background: #F1F2F7; }
         if (!message_) {
             message_ = new QLabel(this);
             message_->setObjectName("dialogMessage");
+            message_->setTextFormat(Qt::PlainText);
             message_->setWordWrap(true);
             message_->setMaximumWidth(440);
             message_->setTextInteractionFlags(Qt::TextSelectableByMouse);

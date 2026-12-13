@@ -30,7 +30,7 @@ namespace ui {
         setPen(QPen(Qt::black, 1.5));
         setAcceptHoverEvents(true);
         setZValue(1.0); // nodes above edges
-        setToolTip(QString::fromStdString(node->getName()));
+        setToolTip(style::plainTip(QString::fromStdString(node->getName())));
     }
 
     QPainterPath NodeItem::shape() const {

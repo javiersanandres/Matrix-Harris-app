@@ -29,6 +29,7 @@ add_executable(hypergraph_logic_tests
     test_copy_paste.cpp
     test_equivalences.cpp
     test_layout_settings.cpp
+    test_edit_consistency.cpp
 )
 
 target_include_directories(hypergraph_logic_tests
@@ -45,7 +46,10 @@ target_link_libraries(hypergraph_logic_tests
         highs::highs  # test_highs_outcome.cpp checks the shared HiGHS outcome rule directly
 )
 
-target_compile_definitions(hypergraph_logic_tests PRIVATE BK_TEST GS_TEST JGH_TEST
+# Header-only test access, for the tests' own sources (the libraries are built
+# without them): GS_TEST adds GlobalSifter's no-op constructor, JGH_TEST makes
+# TestableJoint a friend of JointGraphicalHypergraph.
+target_compile_definitions(hypergraph_logic_tests PRIVATE GS_TEST JGH_TEST
     TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/data")
 
 # Discover and register all tests

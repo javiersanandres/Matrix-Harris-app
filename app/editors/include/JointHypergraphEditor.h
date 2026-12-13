@@ -98,9 +98,20 @@ namespace app_logic {
 			joint_ = std::move(snapshot);
 		}
 
+		// ── rollBackTo() — required by HypergraphEditorBase ───────────────────────
+		//
+		// Makes snapshot the live joint graph after a failed edit, keeping the
+		// failed one alive in rolled_back_ until the next step (see
+		// HypergraphEditorBase::rollbackCount).
+		void rollBackTo(std::unique_ptr<JointGraphicalHypergraph>&& snapshot) {
+			rolled_back_.push_back(std::move(joint_));
+			joint_ = std::move(snapshot);
+		}
+
 		using Snapshot = std::unique_ptr<JointGraphicalHypergraph>;
 
 		std::unique_ptr<JointGraphicalHypergraph> joint_;
+		std::vector<std::unique_ptr<JointGraphicalHypergraph>> rolled_back_; // see rollBackTo
 		std::deque<HistoryEntry<Snapshot>> past_;
 		std::deque<HistoryEntry<Snapshot>> future_;
 	};

@@ -180,6 +180,11 @@ namespace hypergraph_logic {
                 g2.layers[2] = { 10, 11, 12, 13, 14, 15 };
                 g2.layers[3] = { 16, 17, 18, 19, 20, 21, 22 };
                 g2.layers[4] = { 23, 24, 25 };
+                // No real nodes: each one's layer and width are given here (all as wide).
+                g2.layer_of.assign(26, -1);
+                for (int layer = 0; layer < g2.num_layers; ++layer)
+                    for (int id : g2.layers[layer]) g2.layer_of[id] = layer;
+                g2.width.assign(26, NODE_WIDTH);
 
                 std::vector<std::pair<int, int>> edges = {
                     {0, 2 }, { 0, 7 }, { 0, 9 }, {1, 4}, { 1, 6},

@@ -1,7 +1,7 @@
 # ============================================================================
 # benchmarkAnalysis — CMakeLists.txt
 #
-# Two benchmark executables share the same hypergraph sources, renderer and
+# Two benchmark executables share the same libraries, renderer and
 # dependencies:
 #
 #   fullPipelineResults        — the CSV benchmark in ./benchmark
@@ -10,13 +10,6 @@
 # Both run the console benchmark first and then open the Qt viewer showing
 # the MH and MH+GS layouts of every instance (HypergraphRenderer).
 # ============================================================================
-
-include(FetchContent)
-FetchContent_Declare(
-    json
-    URL https://github.com/nlohmann/json/releases/download/v3.12.0/json.tar.xz
-)
-FetchContent_MakeAvailable(json)
 
 # ── Qt Widgets ────────────────────────────────────────────────────────────
 # Needed by the post-run viewer (HypergraphRenderer is Qt Widgets code).
@@ -31,42 +24,16 @@ else()
 endif()
 
 # ── app/ui location ──────────────────────────────────────────────────────
-# ASSUMPTION: app/ui sits at <repo_root>/app/ui, with its headers (including
-# HypergraphRenderer.h, NodeItem.h, HyperedgeItem.h) under app/ui/include.
-# If your real layout differs, only these two lines need to change.
+# The viewer's sources, from app/ui (HypergraphRenderer.h, NodeVisuals.h).
 set(UI_DIR "${CMAKE_SOURCE_DIR}/app/ui")
 set(UI_INCLUDE_DIR "${UI_DIR}/include")
 
-# ── Sources shared by every benchmark executable ─────────────────────────
-set(HYPERGRAPH_SRC_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../..")
-include(${HYPERGRAPH_SRC_DIR}/portAssignment/sources.cmake) # PORT_ASSIGNMENT_SOURCES
-
-set(BENCHMARK_COMMON_SOURCES
-    ${HYPERGRAPH_SRC_DIR}/minimizeCrossings.cpp
-    ${HYPERGRAPH_SRC_DIR}/minimizeCrossingsMIP.cpp
-    ${HYPERGRAPH_SRC_DIR}/GurobiRuntime.cpp
-    ${HYPERGRAPH_SRC_DIR}/horizontalCoordinates.cpp
-    ${PORT_ASSIGNMENT_SOURCES}
-    ${HYPERGRAPH_SRC_DIR}/MipBackend.cpp
-    ${HYPERGRAPH_SRC_DIR}/Node.cpp
-    ${HYPERGRAPH_SRC_DIR}/Hyperedge.cpp
-    ${HYPERGRAPH_SRC_DIR}/Hypergraph.cpp
-    ${HYPERGRAPH_SRC_DIR}/HypergraphEquivalences.cpp
-    ${HYPERGRAPH_SRC_DIR}/GraphicalHypergraph.cpp
-    ${HYPERGRAPH_SRC_DIR}/GraphicalHypergraphBlocks.cpp
-    ${HYPERGRAPH_SRC_DIR}/GraphicalHypergraphPersistence.cpp
-    ${HYPERGRAPH_SRC_DIR}/JointGraphicalHypergraph.cpp
-    ${UI_DIR}/src/HypergraphRenderer.cpp
-    ${UI_DIR}/src/NodeVisuals.cpp
-    ${HYPERGRAPH_SRC_DIR}/horizontalOrder.cpp
-    ${HYPERGRAPH_SRC_DIR}/horizontalOrderMIP.cpp
-    ${HYPERGRAPH_SRC_DIR}/Text.cpp
-)
-
 # ── add_benchmark_executable(<name> <main .cpp>) ─────────────────────────
-# Creates one benchmark executable with the shared sources, include paths,
-# libraries and compile options. Dataset locations are added per target
-# below with target_compile_definitions.
+# Creates one benchmark executable: its own source and the viewer's, linked
+# to the layout as the app builds it (the "graphical_hypergraph" library,
+# with "hypergraph" under it, which brings nlohmann_json, HiGHS and what
+# GurobiRuntime.cpp needs). Dataset locations are added per target below
+# with target_compile_definitions.
 #
 # No AUTOMOC/AUTORCC: the viewer classes don't declare Q_OBJECT and only use
 # lambda-based QObject::connect. If you add a Q_OBJECT class, set
@@ -74,30 +41,20 @@ set(BENCHMARK_COMMON_SOURCES
 function(add_benchmark_executable name main_source)
     add_executable(${name}
         ${main_source}
-        ${BENCHMARK_COMMON_SOURCES}
+        ${UI_DIR}/src/HypergraphRenderer.cpp
+        ${UI_DIR}/src/NodeVisuals.cpp
     )
 
     target_include_directories(${name}
         PRIVATE
-            ${CMAKE_SOURCE_DIR}/hypergraph_logic/include
             ${UI_INCLUDE_DIR}
     )
 
     target_link_libraries(${name}
         PRIVATE
-            nlohmann_json::nlohmann_json
+            graphical_hypergraph
             ${BENCHMARK_QT_WIDGETS_TARGET}
-            highs::highs
-            ${CMAKE_DL_LIBS}
     )
-
-    if(MSVC)
-        target_compile_options(${name} PRIVATE
-            $<IF:$<CONFIG:Debug>,/MDd,/MD>
-        )
-    else()
-        target_compile_options(${name} PRIVATE -O2)
-    endif()
 endfunction()
 
 # ============================================================================

@@ -158,6 +158,7 @@ QToolButton#hintCancel:hover { background: rgba(255, 255, 255, 48); color: white
 
         text_ = new QLabel(this);
         text_->setObjectName("hintText");
+        text_->setTextFormat(Qt::PlainText); // hints can quote box names
         row->addWidget(text_);
 
         auto* key = new QLabel(QStringLiteral("Esc"), this);

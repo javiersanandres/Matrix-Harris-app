@@ -245,34 +245,36 @@ namespace hypergraph_logic {
 		return result;
 	}
 
-	std::unordered_set<Node*> Node::getAllAncestors() const {
-		std::unordered_set<Node*> result = {};
-		for (const auto& parentWeak : parents_) {
-			if (auto parent = parentWeak.lock()) {
-				if (result.count(parent.get()) == 0) { // first insertion
-					result.insert(parent.get());
-					auto parentAncestors = parent->getAllAncestors();
-					result.insert(parentAncestors.begin(), parentAncestors.end());
+	// Both walk the links once, with one set of the boxes already reached and a
+	// stack instead of recursion: a box reached along several paths is not
+	// walked again (each call used to keep its own set, so a "ladder" of
+	// diamonds doubled the work with every layer), and a very deep graph
+	// cannot overflow the call stack.
+	namespace {
+		template <typename Next>
+		std::unordered_set<Node*> reachable(const Node& start, Next next) {
+			std::unordered_set<Node*> result;
+			std::vector<const Node*> stack{ &start };
+			while (!stack.empty()) {
+				const Node* current = stack.back();
+				stack.pop_back();
+				for (const auto& weak : next(*current)) {
+					if (auto other = weak.lock()) {
+						if (result.insert(other.get()).second) stack.push_back(other.get());
+					}
 				}
 			}
+			result.erase(const_cast<Node*>(&start)); // only on a cycle (a damaged graph)
+			return result;
 		}
-		return result;
+	}
+
+	std::unordered_set<Node*> Node::getAllAncestors() const {
+		return reachable(*this, [](const Node& n) -> const auto& { return n.parents_; });
 	}
 
 	std::unordered_set<Node*> Node::getAllDescendants() const {
-		std::unordered_set<Node*> result = {};
-
-		for (const auto& childWeak : children_) {
-			if (auto child = childWeak.lock()) {
-				if (result.count(child.get()) == 0) { // first insertion
-					result.insert(child.get());
-					auto childDescendants = child->getAllDescendants();
-					result.insert(childDescendants.begin(), childDescendants.end());
-				}
-			}
-		}
-
-		return result;
+		return reachable(*this, [](const Node& n) -> const auto& { return n.children_; });
 	}
 
 	// ============================================================================

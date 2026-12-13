@@ -66,6 +66,13 @@ static int countTotalCrossings(sifting_internal::SiftState& S,
 struct VizBK : bk_internal::BrandesKopf {
     explicit VizBK(bk_internal::G2 g) : BrandesKopf(dummyLayers_(), hypergraph_logic::MIN_BLOCK_SEP) {
         g_ = std::move(g);
+        // The algorithm reads each node's layer and width from G2 (the constructor
+        // fills them from a real graph): this one is built by hand.
+        g_.layer_of.assign(g_.nodes.size(), -1);
+        for (int layer = 0; layer < static_cast<int>(g_.layers.size()); ++layer)
+            for (int id : g_.layers[layer]) g_.layer_of[id] = layer;
+        g_.width.clear();
+        for (const auto* node : g_.nodes) g_.width.push_back(node->getWidth());
     }
     static const std::map<int, hypergraph_logic::LayerData>& dummyLayers_() {
         static std::map<int, hypergraph_logic::LayerData> d;

@@ -63,6 +63,11 @@ namespace bk_internal {
         std::vector<std::vector<int>> layers;  // layers[layer_key] = ordered node ids
         int num_layers = 0;                    // number of layers in the original hypergraph
         std::vector<int> pos;                  // pos[id] = position within its layer
+        // layer_of[id] = index in layers of the layer holding id; width[id] = its width.
+        // The algorithm reads both from here, never from nodes, so a G2 built by hand
+        // (tests, the analysis tools) fills them and may leave nodes null.
+        std::vector<int> layer_of;
+        std::vector<double> width;
         // Gap between neighbouring blocks: the constructor sets it from the graph's
         // LayoutSettings::block_sep; the default only serves views built by hand (tests).
         double block_sep = MIN_BLOCK_SEP;

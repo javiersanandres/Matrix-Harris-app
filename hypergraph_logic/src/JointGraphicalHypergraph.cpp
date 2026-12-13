@@ -342,12 +342,12 @@ namespace hypergraph_logic {
 	// fromJSON (json& overload)
 	// ============================================================================
 	std::unique_ptr<JointGraphicalHypergraph>
-		JointGraphicalHypergraph::fromJSON(const nlohmann::json& j) {
+		JointGraphicalHypergraph::fromJSON(const nlohmann::json& j, const LayoutSettings& settings) {
 		if (instance_exists_)
 			throw std::logic_error(
 				"JointGraphicalHypergraph::fromJSON: a live instance already exists.");
 
-		GraphicalHypergraph base = GraphicalHypergraph::fromJSON(j);
+		GraphicalHypergraph base = GraphicalHypergraph::fromJSON(j, settings);
 
 		std::unordered_set<std::string> ids;
 		if (j.contains("incorporated_ids")) {
@@ -359,6 +359,10 @@ namespace hypergraph_logic {
 		auto joint = std::unique_ptr<JointGraphicalHypergraph>(
 			new JointGraphicalHypergraph(base.getName(), ids));
 		joint->is_snapshot_ = false;
+		// The settings the layout read was checked against (mergeFrom gives
+		// the boxes these sizes).
+		joint->layout_settings_ = base.getLayoutSettings();
+		joint->box_sizes_ = std::make_shared<const BoxSizes>(joint->layout_settings_.box_sizes);
 
 		// Reuse the same pattern as cloneJoint: mergeFrom accepts an rvalue
 		// GraphicalHypergraph and replicates all structural and layout data.

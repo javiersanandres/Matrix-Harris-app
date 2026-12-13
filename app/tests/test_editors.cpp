@@ -159,9 +159,13 @@ namespace app_logic {
                 NodePtr B = ed.createNode("B", A->getLayer() + 1, 0, A);
                 HyperedgePtr edge = firstRealEdge(ed);
                 ASSERT_NE(edge, nullptr);
-                ed.undo(); ed.undo();
+                // (Undoing the boxes first, as this test once did, would leave
+                // edge pointing into a graph the history has replaced: the
+                // editor refuses such a connection, see StaleConnectionIsRefused.)
+                const auto before = ed.stateId();
                 ed.createSource("S", 0, edge);
                 EXPECT_TRUE(ed.canUndo());
+                EXPECT_NE(ed.stateId(), before);
             }
 
             TEST(HypergraphEditor, CreateTargetReturnsNonNull) {
@@ -361,9 +365,10 @@ namespace app_logic {
                 NodePtr B = ed.createNode("B", A->getLayer() + 1, 0, A);
                 HyperedgePtr edge = firstRealEdge(ed);
                 ASSERT_NE(edge, nullptr);
-                while (ed.canUndo()) ed.undo();
+                const auto before = ed.stateId();
                 ed.removeHyperedge(edge);
                 EXPECT_TRUE(ed.canUndo());
+                EXPECT_NE(ed.stateId(), before);
             }
 
             // ── removeSourceFromHyperedge — failure path ──────────────────────
@@ -420,9 +425,10 @@ namespace app_logic {
                 HypergraphEditor ed(GraphicalHypergraph("g"));
                 NodePtr A = ed.createNode("A", 0, 0, nullptr);
                 NodePtr B = ed.createNode("B", 0, 1, nullptr);
-                while (ed.canUndo()) ed.undo();
+                const auto before = ed.stateId();
                 ed.fuseNodes(A, B, "AB");
                 EXPECT_TRUE(ed.canUndo());
+                EXPECT_NE(ed.stateId(), before);
             }
 
             TEST(HypergraphEditor, UndoFuseNodesRestoresCount) {
@@ -703,9 +709,10 @@ namespace app_logic {
                 NodePtr C = ed.createNode("C", 0, 0, nullptr);
                 HyperedgePtr edge = firstRealEdge(ed);
                 ASSERT_NE(edge, nullptr);
-                while (ed.canUndo()) ed.undo();
+                const auto before = ed.stateId();
                 ed.addSourceToEdge(edge, C);
                 EXPECT_TRUE(ed.canUndo());
+                EXPECT_NE(ed.stateId(), before);
             }
 
             TEST(HypergraphEditor, UndoAddSourceToEdgeRestoresGraph) {

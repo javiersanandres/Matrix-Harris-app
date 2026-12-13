@@ -283,6 +283,28 @@ namespace hypergraph_logic {
 			return layer_layout_;
 		}
 
+		// ── saveLayout / restoreLayout ────────────────────────────────────────────
+		//
+		// A copy of the drawing (every box's x and ports, every bar's height and
+		// every layer's y) that does not point at the graph's objects: boxes and
+		// connections are named by their place in getAllNodes() and
+		// getAllHyperedges(), so it also fits a copy of the graph (clone()).
+		//
+		// restoreLayout puts the drawing back exactly, without running any solver
+		// (whose time limits could give a different one), and returns true. If
+		// the graph no longer has the same boxes and connections, on the same
+		// layers and joined the same way, it changes nothing and returns false.
+		struct SavedLayout {
+			struct SavedPort { int edge = -1; double x = 0.0, y = 0.0; bool uncertain = false; };
+			struct SavedNode { int node = -1; double x = 0.0; std::vector<SavedPort> source_ports, target_ports; };
+			std::vector<int> shape; // the boxes' layers and the connections' ends, to recognise the graph
+			std::vector<SavedNode> nodes;
+			std::vector<std::pair<int, double>> edges;  // (connection, bar height)
+			std::vector<std::pair<int, double>> layers; // (layer, y)
+		};
+		SavedLayout saveLayout() const;
+		bool restoreLayout(const SavedLayout& saved);
+
 		// ── Persistence ───────────────────────────────────────────────────────────
 
 		// ── toJSON ────────────────────────────────────────────────────────────────
@@ -304,7 +326,18 @@ namespace hypergraph_logic {
 		// overload to deserialize a graph that is embedded in a larger document.
 		// The unique ID stored in the object is restored exactly.
 		//
-		static GraphicalHypergraph fromJSON(const nlohmann::json& j);
+		// A file is something anyone can write, and the layout code trusts the
+		// graph it is given (layer numbers index vectors, lines must go down).
+		// So the graph read is checked in full before it is returned (see
+		// checkWellFormed): one that is not well formed throws
+		// std::runtime_error, as a damaged file, instead of reaching the layout.
+		//
+		// The graph takes the given layout settings (those of the project it
+		// opens in). Its saved layout is kept only if it can be drawn as it is
+		// with them (see layoutProblem); otherwise it has none, and whoever
+		// opens it lays it out.
+		//
+		static GraphicalHypergraph fromJSON(const nlohmann::json& j, const LayoutSettings& settings = {});
 
 		// Convenience overload: deserializes from a JSON file at the given path.
 		// Throws std::runtime_error if the file cannot be opened or the JSON is
@@ -692,7 +725,49 @@ namespace hypergraph_logic {
 		// Makes sure every box has coordinates (needed to place by x).
 		void ensureLayout();
 
+	protected:
+		// ── layoutProblem ─────────────────────────────────────────────────────────
+		//
+		// What keeps the layout from being drawn as it is, with this graph's
+		// settings (nothing if it can be):
+		//   - a y for every layer and registered line, an x for every box and
+		//     port, all finite and within 1e9 of the origin; each box's ports
+		//     exactly the lines it starts and ends;
+		//   - layers going down, each at least half the tallest boxes of both
+		//     plus layer_gap below the one above;
+		//   - each row's boxes left to right in its order, neighbours at least
+		//     their half widths plus block_sep apart (two dummies:
+		//     MIN_VERTICAL_SEP);
+		//   - a real box's ports within its width, never two at one x on a side;
+		//   - a straight line's bar at the bottom of the row above; any other
+		//     bar layer_gap or more from both rows, and horizontal_sep or more
+		//     from a bar whose span comes within MIN_VERTICAL_SEP of its own.
+		// These are what assignXCoordinates, assignPorts and assignYCoordinates
+		// guarantee. fromJSON drops a layout that breaks any (the graph is laid
+		// out again by whoever opens it). Protected for the tests.
+		std::optional<std::string> layoutProblem() const;
+
 	private:
+		// ── checkWellFormed ───────────────────────────────────────────────────────
+		//
+		// Throws std::runtime_error, naming the first problem found, unless the
+		// graph is one the editing and layout code can work on:
+		//   - layers numbered 0, 1, 2, ... without gaps, none empty, every box in
+		//     exactly one of them and its layer field saying which;
+		//   - every connection with sources and targets, none repeated, real
+		//     boxes only, going down (each source above each target);
+		//   - every segment one layer long, of an original connection of the
+		//     graph, with only its origin's real boxes as real ends; each long
+		//     connection split into segments and each short one registered in
+		//     its layer; every dummy in exactly one segment from above and one
+		//     below, of a single connection;
+		//   - equivalence chains of two or more real boxes of one layer, each in
+		//     one chain, side by side (only dummies between them);
+		//   - desired layers between -1 and the box's layer, font sizes 1..400.
+		// Run by fromJSON, before anything uses what was read.
+		void checkWellFormed() const;
+
+
 		// ── ID generation ─────────────────────────────────────────────────────────
 		//
 		// Returns the next available ID string from a process-wide atomic counter.

@@ -7,6 +7,7 @@
 #include <filesystem>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <type_traits>
 #include <vector>
 
@@ -14,10 +15,27 @@
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
+#include <softpub.h>
+#include <wintrust.h>
+// The signature check (signedByGurobi) needs WinTrust and Crypt32. Asked for here as well as
+// in CMake, so any target that compiles this file links them.
+#ifdef _MSC_VER
+#pragma comment(lib, "wintrust.lib")
+#pragma comment(lib, "crypt32.lib")
+#endif
 #define GRB_CALL __stdcall
 #else
 #include <cstdlib>
 #include <dlfcn.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#ifdef __APPLE__
+// Without this, AssertMacros.h (pulled in by the Security framework) defines macros such as
+// check() and require().
+#define __ASSERT_MACROS_DEFINE_VERSIONS_WITHOUT_UNDERSCORES 0
+#include <CoreFoundation/CoreFoundation.h>
+#include <Security/Security.h>
+#endif
 #define GRB_CALL
 #endif
 
@@ -136,13 +154,19 @@ namespace hypergraph_logic {
 			const auto path = environmentVariable("LD_LIBRARY_PATH");
 #endif
 #endif
+			// Only absolute folders: a relative one (".", "bin", or an empty entry,
+			// which some loaders read as ".") is relative to whatever the current
+			// folder happens to be, such as the folder a project was opened from.
 			Folders folders;
-			if (!home.empty()) folders.home = fs::path(home) / HOME_SUBDIR;
+			if (!home.empty() && fs::path(home).is_absolute()) folders.home = fs::path(home) / HOME_SUBDIR;
 			size_t from = 0;
 			while (from <= path.size()) {
 				size_t to = path.find(PATH_SEPARATOR, from);
 				if (to == path.npos) to = path.size();
-				if (to > from) folders.path.emplace_back(path.substr(from, to - from));
+				if (to > from) {
+					fs::path folder(path.substr(from, to - from));
+					if (folder.is_absolute()) folders.path.push_back(std::move(folder));
+				}
 				from = to + 1;
 			}
 			return folders;
@@ -175,6 +199,90 @@ namespace hypergraph_logic {
 
 		// ── Loading it ─────────────────────────────────────────────────────────
 
+#ifdef _WIN32
+		// Whether Windows trusts `file`'s Authenticode signature and it was made
+		// by Gurobi Optimization (the name its libraries are signed with). The
+		// check works offline: revocation is not looked up, and the signature's
+		// timestamp keeps it valid after the certificate expires.
+		bool signedByGurobi(const fs::path& file) {
+			WINTRUST_FILE_INFO file_info{};
+			file_info.cbStruct = sizeof(file_info);
+			file_info.pcwszFilePath = file.c_str();
+
+			GUID action = WINTRUST_ACTION_GENERIC_VERIFY_V2;
+			WINTRUST_DATA data{};
+			data.cbStruct = sizeof(data);
+			data.dwUIChoice = WTD_UI_NONE;
+			data.fdwRevocationChecks = WTD_REVOKE_NONE;
+			data.dwUnionChoice = WTD_CHOICE_FILE;
+			data.pFile = &file_info;
+			data.dwStateAction = WTD_STATEACTION_VERIFY;
+			data.dwProvFlags = WTD_CACHE_ONLY_URL_RETRIEVAL;
+
+			bool trusted = false;
+			if (WinVerifyTrust(static_cast<HWND>(INVALID_HANDLE_VALUE), &action, &data) == ERROR_SUCCESS) {
+				CRYPT_PROVIDER_DATA* provider = WTHelperProvDataFromStateData(data.hWVTStateData);
+				CRYPT_PROVIDER_SGNR* signer = provider ? WTHelperGetProvSignerFromChain(provider, 0, FALSE, 0) : nullptr;
+				CRYPT_PROVIDER_CERT* cert = signer ? WTHelperGetProvCertFromChain(signer, 0) : nullptr;
+				if (cert && cert->pCert) {
+					wchar_t name[256] = {};
+					CertGetNameStringW(cert->pCert, CERT_NAME_SIMPLE_DISPLAY_TYPE, 0, nullptr, name, 256);
+					trusted = std::wstring_view(name).starts_with(L"Gurobi Optimization");
+				}
+			}
+			data.dwStateAction = WTD_STATEACTION_CLOSE;
+			WinVerifyTrust(static_cast<HWND>(INVALID_HANDLE_VALUE), &action, &data);
+			return trusted;
+		}
+#else
+		// Whether only root or this user can have put `path` there or changed it: it
+		// belongs to one of them and nobody else (group, others) may write to it.
+		bool ownedSafely(const fs::path& path) {
+			struct stat info {};
+			if (stat(path.c_str(), &info) != 0) return false;
+			if (info.st_uid != 0 && info.st_uid != geteuid()) return false;
+			return (info.st_mode & (S_IWGRP | S_IWOTH)) == 0;
+		}
+
+		// The library to load for `file`, with its links resolved, if it and its
+		// folder are owned safely; nothing otherwise. Libraries carry no signature
+		// on Linux, so this is what keeps another user from putting one in a
+		// folder of the search path. The resolved path is what gets loaded, so a
+		// link cannot be pointed elsewhere between the check and the load.
+		std::optional<fs::path> safeLibrary(const fs::path& file) {
+			std::error_code ec;
+			const fs::path real = fs::canonical(file, ec);
+			if (ec || !ownedSafely(real) || !ownedSafely(real.parent_path())) return std::nullopt;
+			return real;
+		}
+#ifdef __APPLE__
+		// Whether macOS validates `file`'s code signature as a Developer ID one of
+		// Gurobi Optimization (the organization its certificate names).
+		// TO CONFIRM on a Mac with Gurobi installed: that
+		//   codesign -dv --verbose=4 $GUROBI_HOME/lib/libgurobi<version>.dylib
+		// lists "Authority=Developer ID Application: Gurobi Optimization...". If the
+		// library is not signed that way, this refuses it and HiGHS is used.
+		bool signedByGurobi(const fs::path& file) {
+			const std::string native = file.native();
+			CFURLRef url = CFURLCreateFromFileSystemRepresentation(kCFAllocatorDefault,
+				reinterpret_cast<const UInt8*>(native.c_str()), static_cast<CFIndex>(native.size()), false);
+			if (!url) return false;
+			SecStaticCodeRef code = nullptr;
+			SecRequirementRef requirement = nullptr;
+			bool trusted = false;
+			if (SecStaticCodeCreateWithPath(url, kSecCSDefaultFlags, &code) == errSecSuccess
+				&& SecRequirementCreateWithString(
+					CFSTR("anchor apple generic and certificate leaf[subject.O] = \"Gurobi Optimization*\""),
+					kSecCSDefaultFlags, &requirement) == errSecSuccess)
+				trusted = SecStaticCodeCheckValidity(code, kSecCSCheckAllArchitectures, requirement) == errSecSuccess;
+			if (requirement) CFRelease(requirement);
+			if (code) CFRelease(code);
+			CFRelease(url);
+			return trusted;
+		}
+#endif
+#endif
+
 		struct Loaded {
 			Api api;
 			int major, minor, technical;
@@ -184,13 +292,19 @@ namespace hypergraph_logic {
 		// missing (a Gurobi older than 9.0, or not Gurobi at all).
 		std::optional<Loaded> load(const fs::path& file) {
 #ifdef _WIN32
+			if (!signedByGurobi(file)) return std::nullopt;
 			// Its own folder first, so the library's dependencies next to it are found.
 			HMODULE handle = LoadLibraryExW(file.c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
 			if (!handle) return std::nullopt;
 			auto symbol = [&](const char* name) { return reinterpret_cast<void*>(GetProcAddress(handle, name)); };
 			auto close = [&] { FreeLibrary(handle); };
 #else
-			void* handle = dlopen(file.c_str(), RTLD_NOW | RTLD_LOCAL);
+			const std::optional<fs::path> library = safeLibrary(file);
+			if (!library) return std::nullopt;
+#ifdef __APPLE__
+			if (!signedByGurobi(*library)) return std::nullopt;
+#endif
+			void* handle = dlopen(library->c_str(), RTLD_NOW | RTLD_LOCAL);
 			if (!handle) return std::nullopt;
 			auto symbol = [&](const char* name) { return dlsym(handle, name); };
 			auto close = [&] { dlclose(handle); };

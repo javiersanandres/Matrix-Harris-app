@@ -101,12 +101,21 @@ namespace hypergraph_logic::hypergraph_tests::internals {
             LayerSpan span; resettleEdge(e, spanFor(out_min_new_layer, span), out_altered_layers); mergeMin(out_min_new_layer, span);
         }
 
-        // Relocation
+        // Relocation. Moving boxes to chosen layers is what relocateNodeToLayer does: each
+        // gets that layer as its desired layer (none if the depth rule already gives it),
+        // and relocateNodes settles them and everything hanging from them.
         void pub_applyRelocationAndPropagate(const NodePtr& n, int layer, int* out_min_new_layer = nullptr, std::set<int>* out_altered_layers = nullptr) {
-            LayerSpan span; applyRelocationAndPropagate({ {n, layer} }, spanFor(out_min_new_layer, span), out_altered_layers); mergeMin(out_min_new_layer, span);
+            pub_applyRelocationAndPropagate({ { n, layer } }, out_min_new_layer, out_altered_layers);
         }
         void pub_applyRelocationAndPropagate(const std::vector<std::pair<NodePtr, int>>& r, int* out_min_new_layer = nullptr, std::set<int>* out_altered_layers = nullptr) {
-            LayerSpan span; applyRelocationAndPropagate(r, spanFor(out_min_new_layer, span), out_altered_layers); mergeMin(out_min_new_layer, span);
+            std::vector<NodePtr> nodes;
+            for (const auto& [n, layer] : r) {
+                int rule = 0;
+                for (const auto& p : n->getParents()) rule = std::max(rule, p->getLayer() + 1);
+                setDesiredLayerOf(*n, layer > rule ? layer : -1);
+                nodes.push_back(n);
+            }
+            LayerSpan span; relocateNodes(nodes, spanFor(out_min_new_layer, span), out_altered_layers); mergeMin(out_min_new_layer, span);
         }
         bool pub_relocateNodes(const std::vector<NodePtr>& nodes, int* out_min_new_layer = nullptr, std::set<int>* out_altered_layers = nullptr) {
             LayerSpan span;
@@ -1625,7 +1634,10 @@ namespace hypergraph_logic::hypergraph_tests::internals {
         g.pub_removeTransitiveConnections({ a }, { c }, nullptr, &min_new_layer, &altered);
 
         EXPECT_EQ(min_new_layer, 1) << "Trimmed edge a->{d} is long and splits; first dummy at layer 1";
-        EXPECT_EQ(altered, std::set<int>({ 0, 1, 2, })) << "Every segment of the trimmed replacement";
+        // d keeps its layer: the trimmed edge is placed before any layer is closed up, so it
+        // runs through layers 3 and 4 (missing until then) instead of d moving up to 3.
+        EXPECT_EQ(d->getLayer(), 5);
+        EXPECT_EQ(altered, std::set<int>({ 0, 1, 2, 3, 4 })) << "Every segment of the trimmed replacement";
     }
 
     // Two blocks hitting the same hyperedge {s1, s2} -> {t1, t2, t3}, overlapping both on one

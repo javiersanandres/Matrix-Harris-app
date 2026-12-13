@@ -244,8 +244,16 @@
         <translation>The box is not part of this connection.</translation>
     </message>
     <message>
+        <source>Una caja no se puede fusionar consigo misma.</source>
+        <translation>A box cannot be merged with itself.</translation>
+    </message>
+    <message>
         <source>La caja no forma parte de este esquema.</source>
         <translation>The box is not part of this diagram.</translation>
+    </message>
+    <message>
+        <source>La conexión no forma parte de este esquema.</source>
+        <translation>The connection is not part of this diagram.</translation>
     </message>
     <message>
         <source>El historial de cambios no coincide con el esquema.</source>
@@ -258,6 +266,10 @@
     <message>
         <source>No hay nada que rehacer.</source>
         <translation>There is nothing to redo.</translation>
+    </message>
+    <message>
+        <source>El esquema guardado está dañado (%1).</source>
+        <translation>The saved diagram is damaged (%1).</translation>
     </message>
 </context>
 <context>
