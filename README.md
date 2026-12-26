@@ -70,7 +70,7 @@ A Harris matrix is a **layered directed hypergraph**: one relationship can join 
 - **Orthogonal routing.** Connections use only horizontal and vertical segments, leave each box through their own ports and never overlap. A heuristic orders the horizontal bars, and a mixed-integer program refines the cases it cannot prove optimal.
 - **Stable while you edit.** The diagram is updated from its current state, so your picture of the site doesn't jump around.
 
-The solver is [HiGHS](https://highs.dev), included in the app, or Gurobi if you have it. As far as I know, no other application draws layered hypergraphs with orthogonal routing automatically. If you know of one, please tell me!
+The solver is [HiGHS](https://highs.dev), included in the app, or Gurobi if you have it. As far as I know, no other application draws layered hypergraphs with orthogonal routing both automatically and dinamically.
 
 ### Structure
 
