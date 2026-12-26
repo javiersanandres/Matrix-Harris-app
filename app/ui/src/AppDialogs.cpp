@@ -11,11 +11,49 @@
 #include <QPainter>
 #include <QPainterPath>
 #include <QPushButton>
+#include <QFrame>
+#include <QScreen>
+#include <QScrollArea>
+#include <QGuiApplication>
 #include <QVBoxLayout>
+
+#include <algorithm>
 
 namespace ui {
 
     namespace {
+
+        // A title or message as the dialog shows it. An error can quote what a
+        // damaged file holds (the reader's last token: thousands of characters).
+        // Shown whole it wrapped into hundreds of lines, and the dialog grew past
+        // the screen with its buttons out of reach; a long word without spaces
+        // was cut off at the label's edge instead. The text is cut to
+        // MAX_MESSAGE characters and "…", and a word longer than LONGEST_WORD
+        // may break (a zero-width space every LONGEST_WORD characters).
+        constexpr qsizetype MAX_MESSAGE = 800;
+        constexpr qsizetype MAX_TITLE = 160; // a title is one sentence, in a larger font
+        constexpr int LONGEST_WORD = 30;
+
+        QString readableMessage(const QString& text, qsizetype max = MAX_MESSAGE) {
+            QString cut = text;
+            if (cut.size() > max) {
+                qsizetype at = max - 1;
+                if (cut.at(at - 1).isHighSurrogate()) --at; // never half a character
+                cut = cut.left(at) + QChar(0x2026);
+            }
+            QString out;
+            out.reserve(cut.size() + cut.size() / LONGEST_WORD);
+            int run = 0;
+            for (const QChar c : cut) {
+                if (c.isSpace()) run = 0;
+                else if (++run > LONGEST_WORD && !c.isLowSurrogate()) {
+                    out += QChar(0x200B);
+                    run = 1;
+                }
+                out += c;
+            }
+            return out;
+        }
 
         // Round (or, for the app itself, rounded-square) emblem on the left.
         class BadgeWidget : public QWidget {
@@ -108,6 +146,25 @@ namespace ui {
             StyledDialog::Badge badge_;
         };
 
+        // A dialog's title or message: wrapped, and no wider than MAX_TEXT_WIDTH.
+        // The layout asks how tall it is at the width of its column, which the
+        // dialog's contents or buttons may make wider than that: the answer is
+        // for the width it will really have, or the dialog came out too short.
+        class DialogText : public QLabel {
+        public:
+            DialogText(const QString& text, QWidget* parent) : QLabel(text, parent) {
+                setTextFormat(Qt::PlainText); // titles and messages can quote names typed by the user
+                setWordWrap(true);
+                setMaximumWidth(MAX_TEXT_WIDTH);
+            }
+            int heightForWidth(int width) const override {
+                return QLabel::heightForWidth(std::min(width, maximumWidth()));
+            }
+
+        private:
+            static constexpr int MAX_TEXT_WIDTH = 440;
+        };
+
         QString dialogStyleSheet() {
             return QStringLiteral(R"(
 QFrame#dialogCard { background: white; border: 1px solid #E3E6EF; border-radius: 16px; }
@@ -180,12 +237,9 @@ QPushButton#secondary:hover { background: #F1F2F7; }
 
         text_column_ = new QVBoxLayout;
         text_column_->setSpacing(6);
-        auto* t = new QLabel(title, card);
+        auto* t = new DialogText(readableMessage(title, MAX_TITLE), card);
         t->setObjectName("dialogTitle");
-        t->setTextFormat(Qt::PlainText); // titles and messages can quote names typed by the user
-        t->setWordWrap(true);
         t->setMinimumWidth(280);
-        t->setMaximumWidth(440);
         text_column_->addWidget(t);
         top->addLayout(text_column_, 1);
         column->addLayout(top);
@@ -225,15 +279,12 @@ QPushButton#secondary:hover { background: #F1F2F7; }
 
     void StyledDialog::setMessage(const QString& text) {
         if (!message_) {
-            message_ = new QLabel(this);
+            message_ = new DialogText(QString(), this);
             message_->setObjectName("dialogMessage");
-            message_->setTextFormat(Qt::PlainText);
-            message_->setWordWrap(true);
-            message_->setMaximumWidth(440);
             message_->setTextInteractionFlags(Qt::TextSelectableByMouse);
             text_column_->addWidget(message_);
         }
-        message_->setText(text);
+        message_->setText(readableMessage(text));
     }
 
     void StyledDialog::setBody(QWidget* body) {
@@ -267,8 +318,7 @@ QPushButton#secondary:hover { background: #F1F2F7; }
             // logs "Unable to set geometry" as Windows corrects it.
             if (layout()) layout()->activate();
             resize(sizeHint());
-            if (QWidget* host = parentWidget() ? parentWidget()->window() : nullptr)
-                move(host->geometry().center() - rect().center());
+            move(dialogs::placeOnScreen(size(), parentWidget()));
         }
         QDialog::setVisible(visible);
     }
@@ -279,6 +329,14 @@ QPushButton#secondary:hover { background: #F1F2F7; }
             reject();
             return;
         }
+        // Enter is for the button the keyboard is on; only elsewhere for the
+        // default one. (They are no "auto default" buttons, which would do it
+        // but also change which one looks like the default.)
+        if (event->key() == Qt::Key_Return || event->key() == Qt::Key_Enter)
+            if (auto* button = qobject_cast<QPushButton*>(focusWidget()); button && button->isEnabled()) {
+                button->click();
+                return;
+            }
         QDialog::keyPressEvent(event);
     }
 
@@ -306,8 +364,56 @@ QPushButton#secondary:hover { background: #F1F2F7; }
 
     namespace dialogs {
 
+        QPoint placeOnScreen(const QSize& size, const QWidget* host) {
+            const QWidget* window = host ? host->window() : nullptr;
+            QScreen* screen = window && window->screen() ? window->screen() : QGuiApplication::primaryScreen();
+            const QRect avail = screen ? screen->availableGeometry() : QRect(0, 0, 1280, 800);
+            const QPoint centre = window ? window->geometry().center() : avail.center();
+            QPoint at(centre.x() - size.width() / 2, centre.y() - size.height() / 2);
+            // The right and bottom edges in, then the left and top: those win
+            // when it is larger than the screen (its title and close button).
+            at.setX(std::max(std::min(at.x(), avail.right() + 1 - size.width()), avail.left()));
+            at.setY(std::max(std::min(at.y(), avail.bottom() + 1 - size.height()), avail.top()));
+            return at;
+        }
+
         QString styleSheet() {
             return dialogStyleSheet();
+        }
+
+        QScrollArea* scrollingBody(QWidget* body) {
+            auto* holder = new QScrollArea;
+            holder->setFrameShape(QFrame::NoFrame);
+            holder->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+            holder->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+            holder->setWidgetResizable(true);
+            holder->setStyleSheet(QStringLiteral(R"(
+QScrollArea, QScrollArea > QWidget > QWidget { background: transparent; }
+QScrollBar:vertical { background: transparent; width: 10px; margin: 2px; }
+QScrollBar::handle:vertical { background: #D6DAE4; border-radius: 4px; min-height: 30px; }
+QScrollBar::handle:vertical:hover { background: #B8BDCB; }
+QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; }
+QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: transparent; }
+)"));
+            holder->setWidget(body);
+            return holder;
+        }
+
+        void fitScrollingBody(StyledDialog& dialog, QScrollArea* holder) {
+            QWidget* body = holder->widget();
+            if (!body) return;
+            body->adjustSize();
+            const QSize whole = body->sizeHint();
+            holder->setFixedSize(whole);
+            if (dialog.layout()) dialog.layout()->activate();
+            const QWidget* window = dialog.parentWidget() ? dialog.parentWidget()->window() : nullptr;
+            QScreen* screen = window && window->screen() ? window->screen() : QGuiApplication::primaryScreen();
+            if (!screen) return;
+            const int room = screen->availableGeometry().height() - (dialog.sizeHint().height() - holder->height());
+            if (whole.height() <= room) return;
+            const int bar = 14; // the slim bar, and a little room
+            holder->setFixedSize(whole.width() + bar, std::max(160, room));
+            holder->setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
         }
 
         namespace {
@@ -355,6 +461,22 @@ QPushButton#secondary:hover { background: #F1F2F7; }
             case 0:  return SaveChoice::Save;
             case 1:  return SaveChoice::Discard;
             default: return SaveChoice::Cancel;
+            }
+        }
+
+        ReplaceChoice askToReplaceChangedFile(QWidget* parent, const QString& file_name) {
+            StyledDialog dlg(StyledDialog::Badge::Warning, Tr::tr("El archivo ha cambiado"), parent);
+            dlg.setMessage(Tr::tr("«%1» se ha modificado desde que lo abriste o lo guardaste aquí por última vez: "
+                                  "quizá en otra ventana o en otro equipo. Si lo sustituyes, esos cambios se perderán.")
+                .arg(style::shownName(file_name)));
+            dlg.addButton(Tr::tr("Sustituirlo"), 1, StyledDialog::ButtonStyle::Danger);
+            dlg.addButton(Tr::tr("Cancelar"), 2, StyledDialog::ButtonStyle::Secondary, false, true);
+            dlg.addButton(Tr::tr("Guardar como…"), 0, StyledDialog::ButtonStyle::Primary, true);
+            dlg.exec();
+            switch (dlg.choice()) {
+            case 0:  return ReplaceChoice::SaveAs;
+            case 1:  return ReplaceChoice::Replace;
+            default: return ReplaceChoice::Cancel;
             }
         }
 

@@ -53,7 +53,8 @@
 //   - Ports on box:    X_v - w_v/2 + m <= x_p <= X_v + w_v/2 - m, m = w_v / (2(k + 1))
 //                      for a side with k ports (half its even spacing).
 //   - Port order:      x_{p(i+1)} - x_{p(i)} >= 3 w_v / (4(k + 1)) on a side with k
-//                      ports: three quarters of its even spacing.
+//                      ports: three quarters of its even spacing, and
+//                      never under MIN_PORT_SPACING.
 //   - Alignment:       z_ab = 1  =>  x_a = x_b   (big-M, at most one per port).
 //
 // Soft constraint (no vertical overlap): upper port a of edge e and lower port b
@@ -518,7 +519,8 @@ namespace port_assignment_mip_internal {
 
         // Margins and least gaps, per box and per side: with k ports on a side
         // its even spacing is w / (k + 1), and its ports keep at least half of
-        // it, w / (2(k + 1)), from each other and from the box's corners.
+        // it, w / (2(k + 1)), from the box's corners and three quarters from each
+        // other, never less than MIN_PORT_SPACING (which every box has room for).
         //
         // Where the greedy drawing breaks that rule, the side's ports start
         // evenly spaced instead (as arrangeSymmetrically puts them), so that
@@ -531,7 +533,7 @@ namespace port_assignment_mip_internal {
                 const double spacing = box.width / (k + 1);
                 side->margin = spacing / 2.0;
                 side->symmetry = W_SYMMETRY;
-                side->delta = spacing * 0.75;
+                side->delta = std::max(spacing * 0.75, std::min(spacing, MIN_PORT_SPACING));
 
                 bool kept = true;
                 for (int i = 0; i < k; ++i) {

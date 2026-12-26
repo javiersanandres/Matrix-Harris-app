@@ -1,11 +1,14 @@
 #pragma once
 
 #include "Node.h"
+#include "NodeVisuals.h"
 
 #include <QGraphicsRectItem>
 #include <QGraphicsSceneMouseEvent>
 #include <QGraphicsTextItem>
 #include <QString>
+
+#include <optional>
 
 namespace ui {
 
@@ -18,7 +21,10 @@ namespace ui {
 //   - Right click        → context menu with all node operations.
 //   - Double click       → "Propiedades" dialog to edit every node attribute.
 //   - Mouse wheel        → scrolls the label when it overflows the node's shape
-//                          (its scroll indicator only shows while hovering).
+//                          (its scroll bar only shows while hovering).
+//   - Drag of that bar   → scrolls the label too: a press on the thumb drags
+//                          it, elsewhere on the bar jumps there first. The bar
+//                          lies inside the band that resizes the box, and wins.
 //   - Mouse press + drag → the box lifts and follows the mouse (the scene shows
 //                          where it would land); on release the scene relocates
 //                          it and the layout glides to its new shape.
@@ -54,6 +60,15 @@ public:
     void setSelectionMark(SelectionMark mark);
     SelectionMark selectionMark() const { return mark_; }
 
+    // How far the label is scrolled (box units, 0 = its top).
+    double labelScroll() const { return label_scroll_; }
+    // Sets it (an export pictures every text from its top, then puts it back).
+    void setLabelScroll(double scroll) {
+        if (scroll == label_scroll_) return;
+        label_scroll_ = scroll;
+        update();
+    }
+
     // rect() is the node's bounding box; the node itself is drawn and hit-tested
     // with its own shape (rectangle, circle or rhombus) inscribed in that box,
     // plus a thin band along the box's edges, where it is grabbed to resize it.
@@ -77,16 +92,31 @@ protected:
 
 private:
     // Edges of the box under a point (item coordinates), as node_visuals::ResizeEdge
-    // flags; 0 when the box cannot be resized now.
+    // flags; 0 when the box cannot be resized now, or on the label's scroll bar.
     int edgesAt(const QPointF& pos) const;
+    // The label's text as laid out in the current rect (measured again only
+    // when the rect changes).
+    const node_visuals::LabelOverflow& overflow() const;
+    // Whether pos (item coordinates) is on the label's scroll bar (a little
+    // wider than drawn, never past the box's edge); false when the label fits.
+    bool onScrollBar(const QPointF& pos) const;
+    // Scrolls the label to put the thumb's top at thumb_top.
+    void scrollThumbTo(double thumb_top);
     bool canResize() const;
+    // Takes the zoom of the view an event came through (its viewport).
+    void noteView(const QWidget* viewport);
     void showResizeCursor(int edges);
 
     hypergraph_logic::Node* node_;
 
     SelectionMark mark_  = SelectionMark::None;
     double label_scroll_ = 0.0;    // vertical scroll of an overflowing label
-    bool   hovered_      = false;  // mouse over the node: show the label's scroll indicator
+    bool   hovered_      = false;  // mouse over the node: show the label's scroll bar
+    bool   bar_hovered_  = false;  // mouse over that bar: drawn wider
+    bool   scrolling_    = false;  // the bar is being dragged
+    double scroll_grab_  = 0.0;    // where the thumb was grabbed, from its top
+    mutable std::optional<node_visuals::LabelOverflow> overflow_;
+    mutable QRectF overflow_rect_; // the rect overflow_ was measured in
 
     // Drag state
     bool    dragging_       = false;
@@ -98,7 +128,8 @@ private:
 
     // Resize state: the edges being dragged (0 when not resizing) and the box at press.
     int    resizing_ = 0;
-    int    hover_edges_ = 0;   // edges under the mouse, whose handle stands out
+    int    hover_edges_ = 0;
+    double zoom_ = 1.0;        // of the view the mouse was last in   // edges under the mouse, whose handle stands out
     QRectF press_rect_;
 
     static constexpr double DRAG_THRESHOLD = 5.0; // pixels before drag activates

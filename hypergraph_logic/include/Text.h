@@ -44,4 +44,14 @@ namespace hypergraph_logic {
         return text(source, { toString(values)... });
     }
 
+    // How many characters of a name a message, dialog, menu or status line
+    // shows. Nothing limits a name's length, and a long one would stretch the
+    // dialog past the screen; the whole name stays readable where it is edited.
+    inline constexpr std::size_t SHOWN_NAME_LENGTH = 60;
+
+    // A name (UTF-8) as a text shows it: on one line (line breaks and tabs
+    // become spaces) and, past `max` characters, cut to its first ones and
+    // "…" — `max` in all, counting characters, not bytes.
+    std::string shownName(const std::string& name, std::size_t max = SHOWN_NAME_LENGTH);
+
 } // namespace hypergraph_logic

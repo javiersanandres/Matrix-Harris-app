@@ -21,6 +21,9 @@ add_executable(app_logic_tests
     test_diagram_view.cpp
     test_progress_dialog.cpp
     test_robustness.cpp
+    test_export.cpp
+    test_shown_names.cpp
+    test_window_details.cpp
 )
 
 target_include_directories(app_logic_tests

@@ -82,8 +82,12 @@ namespace ui {
 
     private:
         void recentre();
+        // The hint on one line, cut short to the room the diagram leaves.
+        void fitText();
 
+        QString hint_;
         QLabel* text_;
+        QLabel* key_;
         QToolButton* cancel_;
         QPropertyAnimation* fade_;
     };

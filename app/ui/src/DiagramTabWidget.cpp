@@ -93,7 +93,11 @@ QToolButton#miniatureZoom:hover { background: #EEF0FF; border-color: #C7C9F9; }
         centred->addStretch();
         bottom->addWidget(name_box_, 1);
 
-        name_edit_ = new QLineEdit(name, this);
+        name_edit_ = new QLineEdit(this);
+        // A name longer than the field's usual limit (only a file can bring
+        // one) is kept whole: cut, finishing the rename would rename it.
+        name_edit_->setMaxLength(std::max(name_edit_->maxLength(), static_cast<int>(name.size())));
+        name_edit_->setText(name);
         name_edit_->setObjectName("tabNameEdit");
         name_edit_->setAlignment(Qt::AlignCenter);
         name_edit_->setFixedHeight(NAME_HEIGHT);
@@ -175,7 +179,9 @@ QToolButton#miniatureZoom:hover { background: #EEF0FF; border-color: #C7C9F9; }
 
     void DiagramTabWidget::setDisplayName(const QString& name) {
         name_ = name;
-        name_edit_->setText(name);
+        name_edit_->setMaxLength(std::max(name_edit_->maxLength(), static_cast<int>(name.size())));
+        // While it is being renamed, the field keeps what has been typed.
+        if (name_edit_->isHidden()) name_edit_->setText(name);
         refreshName();
     }
 
@@ -183,8 +189,9 @@ QToolButton#miniatureZoom:hover { background: #EEF0FF; border-color: #C7C9F9; }
         // Everything the row holds besides the name: margins, the two bin
         // slots, spacing and, on the joint tab, its glyph.
         const int room = TAB_WIDTH - 16 - 2 * NAME_HEIGHT - 16 - (is_joint_ ? 21 : 0);
-        name_label_->setText(name_label_->fontMetrics().elidedText(name_, Qt::ElideRight, room));
-        name_label_->setToolTip(is_joint_ ? name_ : name_ + Tr::tr("\nDoble clic para renombrar"));
+        name_label_->setText(style::fittedName(style::styledMetrics(name_label_), name_, room));
+        const QString tip_name = style::shownName(name_, style::SHOWN_NAME_IN_TIP);
+        name_label_->setToolTip(style::plainTip(is_joint_ ? tip_name : tip_name + Tr::tr("\nDoble clic para renombrar")));
     }
 
     void DiagramTabWidget::refitMiniature() {
@@ -331,6 +338,9 @@ QToolButton#miniatureZoom:hover { background: #EEF0FF; border-color: #C7C9F9; }
         if (name_edit_->isHidden()) return; // editingFinished also fires on hide
         name_edit_->hide();
         name_box_->show();
+        // Still under the mouse, it gets its delete button back (enterEvent
+        // would only show it on the next entry).
+        if (hovered_ && !is_joint_) trash_btn_->show();
         if (commit) {
             QString new_name = name_edit_->text().trimmed();
             if (new_name.isEmpty()) new_name = Tr::tr("Esquema nuevo");

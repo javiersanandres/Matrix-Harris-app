@@ -64,6 +64,28 @@ namespace ui::node_visuals {
     double maxLabelScroll(const hypergraph_logic::NodeAttributes& attributes, const QRectF& box,
         const hypergraph_logic::BoxSizes* sizes = nullptr);
 
+    // An overflowing label's text measured once (laying it out is the costly
+    // part): the area it is drawn in and how tall it is.
+    struct LabelOverflow {
+        QRectF area;
+        double content = 0.0;    // height of the wrapped text
+        double max_scroll = 0.0; // content - area height (0 when it fits)
+    };
+    LabelOverflow labelOverflow(const hypergraph_logic::NodeAttributes& attributes, const QRectF& box,
+        const hypergraph_logic::BoxSizes* sizes = nullptr);
+
+    // The label's scroll bar (box units): a slim track along the label area's
+    // right edge and the thumb in it at `scroll`. Only meaningful when the
+    // label overflows (max_scroll > 0).
+    struct LabelScrollBar {
+        QRectF track;
+        QRectF thumb;
+    };
+    LabelScrollBar labelScrollBar(const LabelOverflow& overflow, double scroll);
+
+    // The scroll that puts the thumb's top at `thumb_top` (clamped).
+    double labelScrollForThumb(const LabelOverflow& overflow, double thumb_top);
+
     // ── Painting ─────────────────────────────────────────────────────────────────
 
     struct PaintOptions {
@@ -76,6 +98,8 @@ namespace ui::node_visuals {
         // Draw the slim scroll indicator when the label overflows (the canvas
         // shows it only while the mouse is over the node).
         bool show_scroll_indicator = false;
+        // The mouse is on the scroll bar or drags it: drawn wider and darker.
+        bool scroll_bar_active = false;
         // The shapes' defaults the node follows (its graph's, Node::getBoxSizes).
         const hypergraph_logic::BoxSizes* sizes = nullptr;
     };

@@ -64,6 +64,8 @@ namespace ui {
 
         // Puts the tab's name into inline editing (focused, text selected).
         void startRename(int index);
+        // Takes the name being typed in a tab, if any, as Enter would.
+        void finishRename();
 
         int tabCount() const { return static_cast<int>(tabs_.size()); }
 

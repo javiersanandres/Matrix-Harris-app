@@ -667,6 +667,10 @@ You can also use “Take Out Block” on one of its boxes.</translation>
         <translation>Take Out Diagram “%1”</translation>
     </message>
     <message>
+        <source>Quita del esquema conjunto todas las cajas de este esquema; el esquema original no cambia</source>
+        <translation>Takes all the boxes of this diagram out of the joint diagram; the original diagram does not change</translation>
+    </message>
+    <message>
         <source>Quitar bloque</source>
         <translation>Take Out Block</translation>
     </message>
@@ -821,24 +825,8 @@ Double-click to rename</translation>
         <translation>Joint diagram</translation>
     </message>
     <message>
-        <source>Añadir al esquema conjunto</source>
-        <translation>Add to the Joint Diagram</translation>
-    </message>
-    <message>
-        <source>Elige el esquema que quieres incorporar.</source>
-        <translation>Choose the diagram you want to bring in.</translation>
-    </message>
-    <message>
-        <source>  ·  ya incorporado</source>
-        <translation>  ·  already in</translation>
-    </message>
-    <message>
         <source>Cancelar</source>
         <translation>Cancel</translation>
-    </message>
-    <message>
-        <source>Añadir</source>
-        <translation>Add</translation>
     </message>
     <message>
         <source>Círculo</source>
@@ -1373,6 +1361,26 @@ Double-click to rename</translation>
         <translation>Save the changes?</translation>
     </message>
     <message>
+        <source>El archivo ha cambiado</source>
+        <translation>The file has changed</translation>
+    </message>
+    <message>
+        <source>«%1» se ha modificado desde que lo abriste o lo guardaste aquí por última vez: quizá en otra ventana o en otro equipo. Si lo sustituyes, esos cambios se perderán.</source>
+        <translation>“%1” has been modified since you last opened or saved it here: perhaps in another window or on another computer. If you replace it, those changes will be lost.</translation>
+    </message>
+    <message>
+        <source>Sustituirlo</source>
+        <translation>Replace it</translation>
+    </message>
+    <message>
+        <source>No se ha podido volver a abrir «%1» al terminar el tutorial, así que se ha creado un proyecto nuevo.
+
+%2</source>
+        <translation>“%1” could not be opened again after the tutorial, so a new project has been created.
+
+%2</translation>
+    </message>
+    <message>
         <source>No guardar</source>
         <translation>Don&apos;t save</translation>
     </message>
@@ -1589,11 +1597,11 @@ Double-click to rename</translation>
         <translation>This application works better with Gurobi. No valid Gurobi licence was found. If you are a university student, teacher or researcher you can get a valid licence for free. We recommend doing so for a better experience.</translation>
     </message>
     <message>
-        <source>Haga clic aquí para más información sobre cómo instalar Gurobi  ›</source>
+        <source>Haz clic aquí para más información sobre cómo instalar Gurobi  ›</source>
         <translation>Click here for more information on how to install Gurobi  ›</translation>
     </message>
     <message>
-        <source>Haga clic aquí para ver cómo instalar una licencia de Gurobi  ›</source>
+        <source>Haz clic aquí para ver cómo instalar una licencia de Gurobi  ›</source>
         <translation>Click here to see how to install a Gurobi licence  ›</translation>
     </message>
     <message>
@@ -2189,8 +2197,8 @@ Double-click to rename</translation>
         <translation>A hearth with its black band&apos;s line under the mouse.</translation>
     </message>
     <message>
-        <source>El ancho va de 40 a 400 píxeles y el alto de 30 a 300. La caja no crece sola con el texto: si no cabe, se desplaza con la rueda del ratón. Al fusionar dos cajas puedes quedarte con el tamaño de cualquiera de ellas. Con &lt;b&gt;Ctrl+Z&lt;/b&gt; se deshace.</source>
-        <translation>The width goes from 40 to 400 pixels and the height from 30 to 300. The box does not grow with its text: if the text does not fit, it scrolls with the mouse wheel. When merging two boxes you can keep the size of either of them. &lt;b&gt;Ctrl+Z&lt;/b&gt; undoes it.</translation>
+        <source>El ancho va de 40 a 400 píxeles y el alto de 30 a 300. La caja no crece sola con el texto: si no cabe, se desplaza con la rueda del ratón o con su barra. Sí se ensancha sola cuando le llegan o salen de ella tantas conexiones que no caben separadas (en una caja de 100, a partir de 15), y vuelve a su ancho al quitarlas. Al fusionar dos cajas puedes quedarte con el tamaño de cualquiera de ellas. Con &lt;b&gt;Ctrl+Z&lt;/b&gt; se deshace.</source>
+        <translation>The width goes from 40 to 400 pixels and the height from 30 to 300. The box does not grow with its text: if the text does not fit, it scrolls with the mouse wheel or with its bar. It does widen by itself when so many connections reach or leave it that they do not fit apart (in a box of 100, from 15 on), and goes back to its width when they are removed. When merging two boxes you can keep the size of either of them. &lt;b&gt;Ctrl+Z&lt;/b&gt; undoes it.</translation>
     </message>
     <message>
         <source>tamaño redimensionar ancho alto agrandar ampliar estrechar encoger bordes tiradores píxeles hogar banda negra blanca proporción cenizas</source>
@@ -3367,6 +3375,10 @@ A “%1” folder with one image per diagram</translation>
     <message>
         <source>No se han podido escribir: %1.</source>
         <translation>These could not be written: %1.</translation>
+    </message>
+    <message>
+        <source>%1 y %2 más</source>
+        <translation>%1 and %2 more</translation>
     </message>
     <message>
         <source>Todos los esquemas están vacíos, así que la carpeta «%1» no contiene imágenes.</source>

@@ -13,6 +13,8 @@
 #include <QPainterPath>
 #include <QPushButton>
 #include <QScreen>
+#include <QScrollArea>
+#include <QScrollBar>
 #include <QShortcut>
 #include <QTextDocument>
 #include <QTimer>
@@ -611,12 +613,28 @@ namespace ui::gurobi {
         auto* caption = new QLabel(body);
         caption->setAlignment(Qt::AlignCenter);
         caption->setStyleSheet(QStringLiteral("color: #4B5068; font-size: 9.5pt;"));
-        caption->setFixedHeight(caption->fontMetrics().height() + 4);
+        caption->setFixedHeight(style::styledMetrics(caption).height() + 4);
         col->addWidget(caption);
 
         auto* dots = new StepDots(partSize(account_steps), body);
         col->addWidget(dots, 0, Qt::AlignHCenter);
-        dlg.setBody(body);
+        // In a scroll area that shows it all, unless the screen is too small
+        // even once the picture has given way (see below).
+        auto* holder = new QScrollArea;
+        holder->setFrameShape(QFrame::NoFrame);
+        holder->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+        holder->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+        holder->setWidgetResizable(true);
+        holder->setStyleSheet(QStringLiteral(R"(
+QScrollArea, QScrollArea > QWidget > QWidget { background: transparent; }
+QScrollBar:vertical { background: transparent; width: 10px; margin: 2px; }
+QScrollBar::handle:vertical { background: #D6DAE4; border-radius: 4px; min-height: 30px; }
+QScrollBar::handle:vertical:hover { background: #B8BDCB; }
+QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; }
+QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: transparent; }
+)"));
+        holder->setWidget(body);
+        dlg.setBody(holder);
 
         dlg.addButton(Tr::tr("Cerrar"), 0, StyledDialog::ButtonStyle::Secondary, false, true);
         QPushButton* prev = dlg.addActionButton(Tr::tr("‹  Anterior"), StyledDialog::ButtonStyle::Secondary);
@@ -681,6 +699,30 @@ namespace ui::gurobi {
         QObject::connect(left, &QShortcut::activated, &dlg, back);
 
         go(firstSlideOf(account_steps)); // the guide's own first step
+
+        // The rest of the dialog (its banners, the step's text, the buttons) can
+        // take more than the room left for it above: then the picture gives way,
+        // so the whole dialog and its buttons stay on the screen (on a 1920 x 1080
+        // screen at 125% it was 43 px taller than the screen).
+        auto fitBody = [&] {
+            body->adjustSize();
+            holder->setFixedSize(body->sizeHint());
+        };
+        fitBody();
+        if (dlg.layout()) dlg.layout()->activate();
+        // The room the rest takes is measured once (the dialog's own size hint
+        // does not follow the body's later changes until it is shown).
+        const int room = avail.height() - (dlg.sizeHint().height() - holder->height());
+        if (body->sizeHint().height() > room) {
+            shot->setFixedHeight(std::max(120, shot_h - (body->sizeHint().height() - room)));
+            fitBody();
+        }
+        if (body->sizeHint().height() > room) {
+            // A very small screen: the body scrolls, the buttons stay in sight.
+            const int bar = 14; // the slim bar above, and a little room
+            holder->setFixedSize(body->sizeHint().width() + bar, std::max(160, room));
+            holder->setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
+        }
         dlg.exec();
     }
 

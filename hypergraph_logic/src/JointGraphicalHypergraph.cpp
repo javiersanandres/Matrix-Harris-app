@@ -149,7 +149,7 @@ namespace hypergraph_logic {
 				                       "sabe a qué esquema pertenece cada caja.")));
 			if (!c.graph_ids.count(id)) continue;
 			if (c.graph_ids.size() > 1) {
-				const std::string name = getIncorporatedName(id);
+				const std::string name = shownName(getIncorporatedName(id));
 				throw std::logic_error(through_equivalences
 					? text(LogicText::tr("El esquema «%1» está unido a otros esquemas del conjunto (por conexiones, "
 						"cajas fusionadas o equivalencias). Quita antes esas conexiones y equivalencias."), name)
@@ -183,7 +183,7 @@ namespace hypergraph_logic {
 	void JointGraphicalHypergraph::addHypergraph(GraphicalHypergraph& g, double click_x) {
 		if (incorporated_ids_.count(g.getId()))
 			throw std::invalid_argument(
-				text(LogicText::tr("El esquema «%1» ya forma parte del esquema conjunto."), g.getName()));
+				text(LogicText::tr("El esquema «%1» ya forma parte del esquema conjunto."), shownName(g.getName())));
 
 		ensureLayout();
 		pruneOrigins();
@@ -341,6 +341,63 @@ namespace hypergraph_logic {
 	// ============================================================================
 	// fromJSON (json& overload)
 	// ============================================================================
+	namespace {
+		// The joint's own fields (its diagrams, their names, where each box came
+		// from), read with their types checked: a damaged one is refused with the
+		// same message as the rest of the diagram, by fromJSON and by checkJSON
+		// alike, so that a file checked before opening it does open.
+		struct JointFields {
+			std::string id;
+			std::unordered_set<std::string> ids;
+			std::unordered_map<std::string, std::string> names;
+			std::vector<std::set<std::string>> node_graphs;
+		};
+
+		JointFields readJointFields(const nlohmann::json& j) {
+			auto fail = [](const std::string& what) {
+				throw std::runtime_error(text(LogicText::tr("El esquema guardado está dañado (%1)."), what));
+			};
+			JointFields f;
+			if (!j.contains("id") || !j.at("id").is_string()) fail("id");
+			f.id = j.at("id").get<std::string>();
+			if (j.contains("incorporated_ids")) {
+				const auto& ids = j.at("incorporated_ids");
+				if (!ids.is_array()) fail("incorporated_ids");
+				for (const auto& entry : ids) {
+					if (!entry.is_string()) fail("incorporated_ids");
+					f.ids.insert(entry.get<std::string>());
+				}
+			}
+			if (j.contains("incorporated_names")) {
+				const auto& names = j.at("incorporated_names");
+				if (!names.is_object()) fail("incorporated_names");
+				for (const auto& [id, name] : names.items()) {
+					if (!name.is_string()) fail("incorporated_names");
+					f.names[id] = name.get<std::string>();
+				}
+			}
+			if (j.contains("node_graphs")) {
+				const auto& node_graphs = j.at("node_graphs");
+				if (!node_graphs.is_array()) fail("node_graphs");
+				for (const auto& entry : node_graphs) {
+					if (!entry.is_array()) fail("node_graphs");
+					std::set<std::string> graphs;
+					for (const auto& id : entry) {
+						if (!id.is_string()) fail("node_graphs");
+						graphs.insert(id.get<std::string>());
+					}
+					f.node_graphs.push_back(std::move(graphs));
+				}
+			}
+			return f;
+		}
+	} // namespace
+
+	void JointGraphicalHypergraph::checkJSON(const nlohmann::json& j, const LayoutSettings& settings) {
+		GraphicalHypergraph::fromJSON(j, settings);
+		readJointFields(j);
+	}
+
 	std::unique_ptr<JointGraphicalHypergraph>
 		JointGraphicalHypergraph::fromJSON(const nlohmann::json& j, const LayoutSettings& settings) {
 		if (instance_exists_)
@@ -348,16 +405,11 @@ namespace hypergraph_logic {
 				"JointGraphicalHypergraph::fromJSON: a live instance already exists.");
 
 		GraphicalHypergraph base = GraphicalHypergraph::fromJSON(j, settings);
-
-		std::unordered_set<std::string> ids;
-		if (j.contains("incorporated_ids")) {
-			for (const auto& entry : j.at("incorporated_ids"))
-				ids.insert(entry.get<std::string>());
-		}
+		JointFields fields = readJointFields(j);
 
 		instance_exists_ = true;
 		auto joint = std::unique_ptr<JointGraphicalHypergraph>(
-			new JointGraphicalHypergraph(base.getName(), ids));
+			new JointGraphicalHypergraph(base.getName(), fields.ids));
 		joint->is_snapshot_ = false;
 		// The settings the layout read was checked against (mergeFrom gives
 		// the boxes these sizes).
@@ -367,21 +419,23 @@ namespace hypergraph_logic {
 		// Reuse the same pattern as cloneJoint: mergeFrom accepts an rvalue
 		// GraphicalHypergraph and replicates all structural and layout data.
 		joint->mergeFrom(std::move(base), false);
-		joint->id_ = j.at("id").get<std::string>();
+		joint->id_ = std::move(fields.id);
 
 		// Files saved before these existed have no names and no box origins: their
 		// boxes come from an unknown diagram, so no diagram is separable.
-		if (j.contains("incorporated_names"))
-			for (const auto& [id, name] : j.at("incorporated_names").items())
-				joint->incorporated_names_[id] = name.get<std::string>();
-		if (j.contains("node_graphs")) {
-			const auto& node_graphs = j.at("node_graphs");
-			// fromJSON builds all_nodes_ in the order of "nodes", as saved.
-			for (size_t i = 0; i < joint->all_nodes_.size() && i < node_graphs.size(); ++i) {
-				std::set<std::string> graphs;
-				for (const auto& id : node_graphs[i]) graphs.insert(id.get<std::string>());
-				if (!graphs.empty()) joint->origins_[joint->all_nodes_[i].get()] = std::move(graphs);
-			}
+		for (auto& [id, name] : fields.names) joint->incorporated_names_[id] = std::move(name);
+		// fromJSON builds all_nodes_ in the order of "nodes", as saved. Only the
+		// real boxes are matched: it may have taken out a connection that others
+		// imply, and with it dummies.
+		const auto& saved_nodes = j.at("nodes");
+		size_t i = 0;
+		for (const auto& node : joint->all_nodes_) {
+			if (node->isDummy()) continue;
+			while (i < saved_nodes.size() && saved_nodes[i].at("dummy").get<bool>()) ++i;
+			if (i >= saved_nodes.size() || i >= fields.node_graphs.size()) break;
+			if (!fields.node_graphs[i].empty())
+				joint->origins_[node.get()] = std::move(fields.node_graphs[i]);
+			++i;
 		}
 
 		return joint;

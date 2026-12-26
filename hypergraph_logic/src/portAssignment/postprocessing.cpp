@@ -966,3 +966,100 @@ namespace hypergraph_logic {
     }
 
 } // namespace hypergraph_logic
+
+// ============================================================================
+// GraphicalHypergraph::keepPortsApart
+//
+// The new places of a side's ports are chosen together, by dynamic programming
+// from left to right over a grid of its width (and the places the ports had):
+// best[c] is the least cost of the ports so far with the last one at place c,
+// which needs only the best of the port before at least the spacing to its left.
+// A port costs the square of its move, more if it was straight above or below
+// its line's other end, and far more on top of another line's segment.
+// ============================================================================
+namespace hypergraph_logic {
+
+    void GraphicalHypergraph::keepPortsApart() {
+        constexpr double EPS = 1e-9;
+        constexpr double STEP = 0.5;       // of the grid of places
+        constexpr double BENDS = 100.0;    // moving a port off a straight line, as 10 px
+        constexpr double COVERS = 1e6;     // standing on another line
+        constexpr double INF = std::numeric_limits<double>::infinity();
+
+        for (const auto& [layer, data] : layers_) {
+            for (const auto& node : data.nodes) {
+                if (node->isDummy()) continue;
+                NodeLayout& nl = node_layout_.at(node.get());
+                for (const bool source : { true, false }) {
+                    std::vector<Port>& ports = source ? nl.source_ports : nl.target_ports;
+                    const int k = static_cast<int>(ports.size());
+                    const double even = node->getWidth() / (k + 1);
+                    const double least = std::min(MIN_PORT_SPACING, even);
+                    bool tight = false;
+                    for (int i = 1; i < k; ++i) tight = tight || ports[i].x - ports[i - 1].x < least - EPS;
+                    if (!tight) continue;
+
+                    // The lines of the gap, from the top bar down, and the ports
+                    // across it: a line from above and one from below share
+                    // heights when the first one's bar is the lower.
+                    const auto upper = layers_.find(source ? layer : layer - 1);
+                    const auto across = layers_.find(source ? layer + 1 : layer - 1);
+                    if (upper == layers_.end() || across == layers_.end()) continue;
+                    std::unordered_map<Hyperedge*, int> order;
+                    for (const auto& e : upper->second.outgoing_edges) order.emplace(e.get(), static_cast<int>(order.size()));
+                    std::vector<std::pair<double, Hyperedge*>> others;
+                    for (const auto& n : across->second.nodes) {
+                        const NodeLayout& other = node_layout_.at(n.get());
+                        for (const Port& q : source ? other.target_ports : other.source_ports)
+                            if (std::abs(q.x - nl.x) < node->getWidth()) others.emplace_back(q.x, q.edge);
+                    }
+
+                    // The places, off the corners by half the even spacing.
+                    const double lo = nl.x - node->getWidth() / 2.0 + even / 2.0;
+                    const double hi = nl.x + node->getWidth() / 2.0 - even / 2.0;
+                    std::vector<double> places;
+                    for (int j = 0; lo + j * STEP <= hi + EPS; ++j) places.push_back(lo + j * STEP);
+                    for (const Port& p : ports)
+                        if (p.x >= lo && p.x <= hi) places.push_back(p.x);
+                    std::sort(places.begin(), places.end());
+                    const int m = static_cast<int>(places.size());
+
+                    std::vector<double> best(m, 0.0), next(m);
+                    std::vector<std::vector<int>> from(k, std::vector<int>(m, -1));
+                    for (int i = 0; i < k; ++i) {
+                        const Port& p = ports[i];
+                        bool straight = false;
+                        std::vector<double> taken;
+                        for (const auto& [x, edge] : others) {
+                            if (edge == p.edge) straight = straight || std::abs(x - p.x) < 1e-6;
+                            else if (source ? order[p.edge] > order[edge] : order[p.edge] < order[edge]) taken.push_back(x);
+                        }
+                        int reach = -1; // the best place of the port before that is far enough
+                        for (int c = 0, b = 0; c < m; ++c) {
+                            if (i > 0) {
+                                for (; b < m && places[b] <= places[c] - least + EPS; ++b)
+                                    if (best[b] < INF && (reach < 0 || best[b] < best[reach])) reach = b;
+                                if (reach < 0) { next[c] = INF; continue; }
+                                from[i][c] = reach;
+                            }
+                            const double move = places[c] - p.x;
+                            double cost = move * move;
+                            if (straight && std::abs(move) > 1e-6) cost += BENDS;
+                            for (const double x : taken)
+                                if (std::abs(x - places[c]) < MIN_PORT_SPACING / 2.0) cost += COVERS;
+                            next[c] = (i > 0 ? best[reach] : 0.0) + cost;
+                        }
+                        best.swap(next);
+                    }
+                    int c = static_cast<int>(std::min_element(best.begin(), best.end()) - best.begin());
+                    if (best[c] == INF) continue; // no room (cannot be: see widenBoxesForTheirLines)
+                    for (int i = k - 1; i >= 0; --i) {
+                        ports[i].x = places[c];
+                        c = from[i][c];
+                    }
+                }
+            }
+        }
+    }
+
+} // namespace hypergraph_logic

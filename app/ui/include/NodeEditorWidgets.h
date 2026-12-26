@@ -7,6 +7,7 @@
 #include <QColor>
 #include <QFrame>
 #include <QList>
+#include <QListWidget>
 #include <QPixmap>
 #include <QPointer>
 #include <QString>
@@ -24,7 +25,6 @@ class QScrollArea;
 class QGridLayout;
 class QLabel;
 class QLineEdit;
-class QListWidget;
 class QMenu;
 class QPushButton;
 class QSpinBox;
@@ -92,6 +92,31 @@ namespace ui {
         QToolButton* close_;
         bool dragging_ = false;
         QPoint drag_offset_;
+    };
+
+    // ============================================================================
+    // ShapeList
+    //
+    // The tiles for choosing a box's shape, all in sight with no scrolling. A
+    // tile is as wide as the longest name needs in the font in use: with larger
+    // system text the tiles grow, and past one row's room they go two by two.
+    // ============================================================================
+    class ShapeList : public QListWidget {
+        Q_OBJECT
+    public:
+        explicit ShapeList(QWidget* parent = nullptr);
+
+        // Adds a tile showing name; its Qt::UserRole is the shape.
+        void addShape(hypergraph_logic::NodeShape shape, const QPixmap& picture,
+            const QString& name, const QString& tip = {});
+
+        static constexpr QSize PICTURE{ 46, 34 };
+
+    protected:
+        bool event(QEvent* event) override;
+
+    private:
+        void fitTiles();
     };
 
     // ============================================================================
@@ -179,6 +204,9 @@ namespace ui {
 
     signals:
         void valueChanged(int size);
+
+    protected:
+        bool eventFilter(QObject* watched, QEvent* event) override;
 
     private:
         void commitText();

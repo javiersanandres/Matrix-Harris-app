@@ -347,8 +347,8 @@ namespace app_logic {
 			if (old_attributes == attributes) return std::nullopt;
 			const NodeLocator at = locate(graph, node);
 
-			if (node->getShape() == attributes.shape && node->getWidth() == attributes.boxWidth()
-				&& node->getHeight() == attributes.boxHeight()) {
+			if (node->getShape() == attributes.shape && node->getWidth() == node->widthWith(attributes)
+				&& node->getHeight() == attributes.boxHeight(node->getBoxSizes())) {
 				node->setAttributes(attributes);
 				return LocalChange{
 					[at, old_attributes](GraphicalHypergraph& g) { resolve(g, at)->setAttributes(old_attributes); },

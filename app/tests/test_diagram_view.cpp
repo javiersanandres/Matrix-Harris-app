@@ -84,3 +84,23 @@ TEST(DiagramView, MagnifiersShowOnHoverWhenNotEmpty) {
     QCoreApplication::sendEvent(&tab, &leave);
     EXPECT_FALSE(shown());
 }
+
+// A view fitted to a very wide diagram is below the smallest zoom the steps
+// allow: zooming in still works from there, and the fitted zoom can be put
+// back (as a tab does when it is shown again).
+TEST(DiagramView, AViewFittedBelowTheMinimumZoomCanZoomIn) {
+    ensureApplication();
+    QGraphicsScene scene;
+    scene.setSceneRect(0, 0, 200000, 1000);
+    ui::DiagramView view(&scene);
+    view.resize(800, 600);
+    view.show();
+    view.fitWithMargin(scene.sceneRect());
+    const double fitted = view.currentZoom();
+    ASSERT_LT(fitted, 0.05);
+    view.zoomAtCentre(true);
+    EXPECT_GT(view.currentZoom(), fitted);
+
+    view.applyZoomFactor(fitted);
+    EXPECT_DOUBLE_EQ(view.currentZoom(), fitted);
+}

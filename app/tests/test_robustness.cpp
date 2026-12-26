@@ -10,8 +10,12 @@
 #include <gtest/gtest.h>
 #include <nlohmann/json.hpp>
 
+#include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <vector>
+#include <functional>
+#include <iterator>
 #include <stdexcept>
 #include <string>
 
@@ -152,6 +156,31 @@ namespace app_logic {
             ~Folder() { std::error_code ignored; fs::remove_all(path, ignored); }
         };
 
+        std::size_t filesIn(const fs::path& folder) {
+            return static_cast<std::size_t>(std::distance(fs::directory_iterator(folder), fs::directory_iterator()));
+        }
+
+        // A save writes a temporary file of its own beside the project, so a
+        // file the user named "<project>.tmp" (or another window's save) is
+        // never written into nor removed.
+        TEST(ProjectFile, ASaveLeavesAFileNamedLikeItsTemporaryAlone) {
+            Folder folder("mh_robustness_tmp");
+            const fs::path file = folder.path / "p.json";
+            const fs::path mine = fs::path(file) += ".tmp";
+            { std::ofstream out(mine); out << "the user's own"; }
+            {
+                Project p("p");
+                p.getEditor(0).createNode("a", 0, 0, nullptr);
+                p.save(file);
+                p.save(file);
+            }
+            std::ifstream in(mine);
+            const std::string kept((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+            EXPECT_EQ(kept, "the user's own");
+            EXPECT_EQ(filesIn(folder.path), 2u);
+            EXPECT_EQ(Project::load(file)->getEditor(0).getAllNodes().size(), 1u);
+        }
+
         TEST(ProjectFile, NamesWithAccentsAndOtherScriptsSaveAndOpen) {
             Folder folder(fs::path(u8"mh_robustness_José Ñ"));
             const fs::path file = folder.path / fs::path(u8"Excavación Δ.json");
@@ -161,7 +190,7 @@ namespace app_logic {
                 p.save(file);
             }
             ASSERT_TRUE(fs::exists(file));
-            EXPECT_FALSE(fs::exists(fs::path(file) += ".tmp"));
+            EXPECT_EQ(filesIn(folder.path), 1u); // no temporary file left
             const auto loaded = Project::load(file);
             EXPECT_EQ(loaded->getEditor(0).getAllNodes().size(), 1u);
         }
@@ -187,7 +216,7 @@ namespace app_logic {
             std::ifstream again(file);
             const std::string now((std::istreambuf_iterator<char>(again)), std::istreambuf_iterator<char>());
             EXPECT_EQ(now, saved);
-            EXPECT_FALSE(fs::exists(fs::path(file) += ".tmp"));
+            EXPECT_EQ(filesIn(folder.path), 1u); // no temporary file left
             EXPECT_TRUE(p.hasUnsavedChanges());
         }
 
@@ -209,6 +238,107 @@ namespace app_logic {
             }
         }
 
+        // A file edited elsewhere may list any number of recent colours, each
+        // of which would be a swatch in every colour menu: the app keeps the
+        // first MAX_RECENT_COLOURS, each once.
+        TEST(ProjectFile, RecentColoursAreKeptToTheirLimit) {
+            Folder folder("mh_robustness_colours");
+            const fs::path file = folder.path / "p.json";
+            {
+                Project p("p");
+                p.save(file);
+            }
+            json j;
+            { std::ifstream in(file); in >> j; }
+            json colours = json::array({ "#FF0000", "#FF0000" });
+            for (int i = 0; i < 5000; ++i) {
+                char hex[8];
+                std::snprintf(hex, sizeof hex, "#%06X", i);
+                colours.push_back(hex);
+            }
+            j["recent_colours"] = colours;
+            { std::ofstream out(file); out << j.dump(); }
+            const auto loaded = Project::load(file);
+            const auto& kept = loaded->getRecentColours();
+            ASSERT_EQ(kept.size(), static_cast<std::size_t>(Project::MAX_RECENT_COLOURS));
+            for (std::size_t a = 0; a < kept.size(); ++a)
+                for (std::size_t b = a + 1; b < kept.size(); ++b) EXPECT_FALSE(kept[a] == kept[b]) << a << " " << b;
+        }
+
+        // Numbers beyond int's range (or not whole) are read without undefined
+        // behaviour: the active index falls back to the first diagram and the
+        // font size to its limit.
+        TEST(ProjectFile, NumbersBeyondIntAreReadSafely) {
+            Folder folder("mh_robustness_numbers");
+            const fs::path file = folder.path / "p.json";
+            {
+                Project p("p");
+                p.save(file);
+            }
+            json base;
+            { std::ifstream in(file); in >> base; }
+            for (const json& bad : { json(1e300), json(-1e300), json(9223372036854775807LL),
+                                     json(18446744073709551615ULL), json(0.5) }) {
+                json j = base;
+                j["active_index"] = bad;
+                j["defaults"]["font_size"] = bad;
+                { std::ofstream out(file); out << j.dump(); }
+                EXPECT_NO_THROW(Project::check(file)) << bad.dump();
+                const auto loaded = Project::load(file);
+                EXPECT_EQ(loaded->getActiveIndex(), 0) << bad.dump();
+                const int size = loaded->getSettings().font_size;
+                EXPECT_TRUE(size >= ProjectSettings::MIN_FONT_SIZE && size <= ProjectSettings::MAX_FONT_SIZE) << bad.dump();
+            }
+            // Not a number at all: a damaged file.
+            json j = base;
+            j["active_index"] = "first";
+            { std::ofstream out(file); out << j.dump(); }
+            EXPECT_THROW(Project::check(file), std::runtime_error);
+        }
+
+        // Two diagrams with the same id (ids came from a counter that started
+        // again each session; or a diagram copied inside the file): the joint
+        // knows diagrams by id, so the second would count as already in it and
+        // share the first one's place. The file opens; the second gets an id of
+        // its own, and the first keeps its id and its place in the joint.
+        TEST(ProjectFile, DiagramsWithTheSameIdGetIdsOfTheirOwn) {
+            Folder folder("mh_robustness_ids");
+            const fs::path file = folder.path / "p.json";
+            {
+                Project p("p");
+                p.duplicateDiagram(0); // a copy has an id of its own
+                p.save(file);
+            }
+            EXPECT_NO_THROW(Project::check(file));
+            json j;
+            { std::ifstream in(file); in >> j; }
+            const std::string first_id = j["diagrams"][0]["id"].get<std::string>();
+            j["diagrams"][1]["id"] = first_id;
+            { std::ofstream out(file); out << j.dump(); }
+            EXPECT_NO_THROW(Project::check(file));
+            const auto loaded = Project::load(file);
+            ASSERT_EQ(loaded->getDiagramCount(), 2);
+            EXPECT_EQ(loaded->getEditor(0).getId(), first_id);
+            EXPECT_NE(loaded->getEditor(1).getId(), first_id);
+        }
+
+        // Ids are saved, so they must not repeat across sessions: not just a
+        // counter (which starts again each time the app opens).
+        TEST(ProjectFile, DiagramIdsCarryAPartOfTheirSession) {
+            Project p("p");
+            const int second = p.addDiagram();
+            const std::string a = p.getEditor(0).getId(), b = p.getEditor(second).getId();
+            EXPECT_NE(a, b);
+            // "gh-" + 16 hex digits for the session + "-" + a counter.
+            for (const std::string& id : { a, b }) {
+                ASSERT_GE(id.size(), 22u) << id;
+                EXPECT_EQ(id.substr(0, 3), "gh-") << id;
+                EXPECT_EQ(id.find_first_not_of("0123456789abcdef", 3), 19u) << id;
+                EXPECT_EQ(id[19], '-') << id;
+            }
+            EXPECT_EQ(a.substr(0, 19), b.substr(0, 19)) << "one session, one random part";
+        }
+
         TEST(ProjectFile, CheckRefusesADamagedFileWhileAProjectIsOpen) {
             Folder folder("mh_robustness_check");
             const fs::path file = folder.path / "p.json";
@@ -223,6 +353,46 @@ namespace app_logic {
             j["diagrams"][0]["layers"][1]["index"] = 3; // a gap in the layers
             { std::ofstream out(file); out << j.dump(); }
             EXPECT_THROW(Project::check(file), std::runtime_error);
+        }
+
+        // Opening a project, the file is checked before the open one closes:
+        // whatever would stop it from opening must stop the check too, or the
+        // open project is closed for nothing. The joint diagram has fields of
+        // its own (its diagrams, their names, where each box came from).
+        TEST(ProjectFile, CheckRefusesWhatLoadWouldRefuse) {
+            Folder folder("mh_robustness_check_joint");
+            const fs::path file = folder.path / "p.json";
+            json base;
+            {
+                Project p("p");
+                p.getEditor(0).createNode("a", 0, 0, nullptr);
+                p.getJointEditor().addHypergraph(const_cast<hypergraph_logic::GraphicalHypergraph&>(p.getEditor(0).getGraph()), 0.0);
+                p.save(file);
+                std::ifstream in(file);
+                in >> base;
+            }
+            ASSERT_TRUE(base["joint"].contains("node_graphs"));
+            const std::vector<std::function<void(json&)>> damages = {
+                [](json& j) { j["joint"]["incorporated_ids"] = json::array({ 5 }); },
+                [](json& j) { j["joint"]["incorporated_ids"] = 5; },
+                [](json& j) { j["joint"]["incorporated_names"] = json{ { "x", 5 } }; },
+                [](json& j) { j["joint"]["incorporated_names"] = json::array({ 1, 2 }); },
+                [](json& j) { j["joint"]["node_graphs"] = json::array({ 7 }); },
+                [](json& j) { j["joint"]["node_graphs"] = json::array({ json::array({ 7 }) }); },
+                [](json& j) { j["joint"]["node_graphs"] = "x"; },
+            };
+            for (std::size_t k = 0; k < damages.size(); ++k) {
+                json j = base;
+                damages[k](j);
+                { std::ofstream out(file); out << j.dump(); }
+                bool checked = true, loaded = true;
+                {
+                    Project open("open"); // as in the app: a project is open while checking
+                    try { Project::check(file); } catch (const std::exception&) { checked = false; }
+                }
+                try { Project::load(file); } catch (const std::exception&) { loaded = false; }
+                EXPECT_EQ(checked, loaded) << "damage " << k << ": check " << checked << ", load " << loaded;
+            }
         }
 
     } // namespace robustness_tests

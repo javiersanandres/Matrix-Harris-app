@@ -253,9 +253,21 @@ namespace hypergraph_logic {
 		// Returns the width/height of the box this node occupies in the drawing: its own size if
 		// the user gave it one, else the default of its shape in its box sizes (NodeAttributes::
 		// boxWidth / boxHeight). Dummy nodes report DUMMY_NODE_WIDTH / DUMMY_NODE_HEIGHT.
+		// A box is never narrower than its lines need (see setLinesWidth); widthWith is the
+		// width it would have with other attributes.
 		//
 		double getWidth() const noexcept;
 		double getHeight() const noexcept;
+		double widthWith(const NodeAttributes& attributes) const noexcept;
+
+		// ── Room for the lines ────────────────────────────────────────────────────────────────────────
+		//
+		// The width that keeps the ports of either side MIN_EVEN_PORT_SPACING apart, spread evenly.
+		// Its graph works it out from the lines the box has (GraphicalHypergraph::
+		// widenBoxesForTheirLines); the size the user chose is kept, and comes back when it fits.
+		//
+		void setLinesWidth(double width) noexcept { lines_width_ = width; }
+		double getLinesWidth() const noexcept { return lines_width_; }
 
 		// ── Box sizes ─────────────────────────────────────────────────────────────────────────────────
 		//
@@ -427,6 +439,7 @@ namespace hypergraph_logic {
 
 		std::optional<NodeAttributes> attributes_; // std::nullopt for dummy nodes
 		std::shared_ptr<const BoxSizes> box_sizes_; // see setBoxSizes
+		double lines_width_ = 0.0; // see setLinesWidth
 		int layer_;  // Layer assignment by hypergraph
 		int desired_layer_;  // User-requested layer override, or -1. Managed by Hypergraph only.
 		std::vector<WeakNodePtr> parents_;

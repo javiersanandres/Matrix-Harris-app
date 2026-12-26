@@ -34,7 +34,15 @@ namespace ui::exporting {
     bool writeImage(const QString& path, QGraphicsScene* scene);
 
     // name made safe as a file name on every system: characters such as
-    // \ / : * ? " < > | become "-", and it is never empty.
+    // \ / : * ? " < > | become "-", it is never empty, and past
+    // MAX_FILE_NAME characters it is cut and ends in "…" (systems refuse a file
+    // name over 255, and the extension and a " (2)" still have to fit).
+    inline constexpr int MAX_FILE_NAME = 120;
     QString safeFileName(const QString& name);
+
+    // name with a number after it, "name (n)", for a file or folder that must
+    // not take an earlier one's place. The name is kept as it is, even with a
+    // "%1" in it.
+    QString numberedName(const QString& name, int n);
 
 } // namespace ui::exporting

@@ -6,6 +6,13 @@
 #include <stdexcept>
 #include <system_error>
 #include <algorithm>
+#include <climits>
+#include <cstdint>
+#include <random>
+#include <optional>
+#include <sstream>
+#include <utility>
+#include <unordered_set>
 #include "Text.h"
 
 using json = nlohmann::json;
@@ -23,18 +30,71 @@ namespace app_logic {
 			return std::string(text.begin(), text.end());
 		}
 
+		// A file's content in one number (64-bit FNV-1a), to tell later whether
+		// it is still the same. Line endings do not count: a program that keeps
+		// folders in step may change them, and nothing in the project does.
+		std::uint64_t contentMark(const std::string& text) {
+			std::uint64_t mark = 14695981039346656037ull;
+			for (const char c : text) {
+				if (c == '\r') continue;
+				mark = (mark ^ static_cast<unsigned char>(c)) * 1099511628211ull;
+			}
+			return mark;
+		}
+
+		// The content of a file, or nothing if it cannot be read.
+		std::optional<std::string> contentOf(const std::filesystem::path& path) {
+			std::ifstream in(path, std::ios::in | std::ios::binary);
+			if (!in.is_open()) return std::nullopt;
+			std::ostringstream text;
+			text << in.rdbuf();
+			if (in.bad()) return std::nullopt;
+			return std::move(text).str();
+		}
+
 		// The project file at path, parsed. Throws std::runtime_error, with a
-		// message for the user, if it cannot be read or is not JSON.
-		json readProjectFile(const std::filesystem::path& path) {
-			std::ifstream in(path);
-			if (!in.is_open())
+		// message for the user, if it cannot be read or is not JSON. `mark`, if
+		// given, gets the contentMark of what was read.
+		json readProjectFile(const std::filesystem::path& path, std::uint64_t* mark = nullptr) {
+			std::optional<std::string> content = contentOf(path);
+			if (!content)
 				throw std::runtime_error(hypergraph_logic::text(LogicText::tr("No se puede abrir el archivo: %1"), pathText(path)));
+			if (mark) *mark = contentMark(*content);
+			std::istringstream in(*std::move(content));
 			json j;
 			try { in >> j; }
 			catch (const json::parse_error& e) {
 				throw std::runtime_error(hypergraph_logic::text(LogicText::tr("El archivo del proyecto está dañado: %1"), e.what()));
 			}
 			return j;
+		}
+
+		// The index of the diagram the file says was active, if it is a whole number
+		// int can hold (get<int> of any other number is undefined). Throws, as a
+		// damaged file, if it is not a number at all.
+		std::optional<int> activeIndexOf(const json& j) {
+			const json& v = j.at("active_index");
+			if (!v.is_number())
+				throw std::runtime_error(hypergraph_logic::text(LogicText::tr("El archivo del proyecto está dañado: %1"), "active_index"));
+			if (!v.is_number_integer()) return std::nullopt;
+			if (v.is_number_unsigned()) {
+				const auto u = v.get<std::uint64_t>();
+				return u <= static_cast<std::uint64_t>(INT_MAX) ? std::optional<int>(static_cast<int>(u)) : std::nullopt;
+			}
+			const auto s = v.get<std::int64_t>();
+			return (s >= INT_MIN && s <= INT_MAX) ? std::optional<int>(static_cast<int>(s)) : std::nullopt;
+		}
+
+		// Each diagram needs an id of its own: the joint knows its diagrams by it.
+		// Ids used to come from a counter that started again every session, so a
+		// file can hold two diagrams with the same id (and a file copied by hand
+		// too). The first keeps it, with its place in the joint; any other gets a
+		// new one, as a copy of a diagram does.
+		void giveOwnId(std::unordered_set<std::string>& ids, hypergraph_logic::GraphicalHypergraph& g) {
+			if (!ids.insert(g.getId()).second) {
+				g = g.duplicate();
+				ids.insert(g.getId());
+			}
 		}
 	}
 
@@ -233,7 +293,8 @@ namespace app_logic {
 		// The diagram as it is called now: in the project, or held by the step.
 		const bool in_project = (step.kind == ProjectStep::Kind::AddDiagram) != undone;
 		const HypergraphEditor* editor = in_project ? editors_[step.index].get() : step.held.get();
-		return hypergraph_logic::text(step.verb.c_str(), editor ? editor->getName() : std::string());
+		return hypergraph_logic::text(step.verb.c_str(),
+			hypergraph_logic::shownName(editor ? editor->getName() : std::string()));
 	}
 
 	std::string Project::projectUndoLabel() const {
@@ -334,6 +395,13 @@ namespace app_logic {
 
 	void Project::detachFromFile() {
 		file_path_.clear();
+		file_mark_.reset();
+	}
+
+	bool Project::fileChangedElsewhere() const {
+		if (file_path_.empty() || !file_mark_) return false;
+		const std::optional<std::string> content = contentOf(file_path_);
+		return content && contentMark(*content) != *file_mark_;
 	}
 
 	bool Project::hasUnsavedChanges() const {
@@ -498,8 +566,20 @@ namespace app_logic {
 		// Written beside the file, then put in its place (std::filesystem::rename
 		// replaces the old file in one step): a failure on the way leaves the
 		// previous file untouched.
+		// Its name is this save's own: two windows saving the same project at
+		// once must not write into one temporary file, nor remove each other's,
+		// and a file the user named "<project>.tmp" is left alone. And it is
+		// short: in any folder Windows can make (247 characters) it is within
+		// the 259 a path may have, so whatever file can be opened can be saved.
 		std::filesystem::path temporary = path;
-		temporary += ".tmp";
+		{
+			static constexpr char CHARACTERS[] = "0123456789abcdefghijklmnopqrstuvwxyz";
+			std::random_device device;
+			std::uniform_int_distribution<int> any(0, 35);
+			std::string name = "~";
+			for (int i = 0; i < 6; ++i) name += CHARACTERS[any(device)];
+			temporary.replace_filename(name + ".tmp");
+		}
 		auto fail = [&] {
 			std::error_code ignored;
 			std::filesystem::remove(temporary, ignored);
@@ -527,6 +607,7 @@ namespace app_logic {
 		if (renamed) fail();
 
 		file_path_ = path;
+		file_mark_ = contentMark(text);
 		unsaved_changes_ = false;
 		saved_step_ = currentStep();
 		for (const auto& editor : editors_) editor->markSaved();
@@ -549,10 +630,10 @@ namespace app_logic {
 		j.at("name").get<std::string>();
 		const ProjectSettings settings = ProjectSettings::fromJSON(j);
 		// GraphicalHypergraph::fromJSON refuses a graph that is not well formed;
-		// the joint is checked as a plain graph (its own fromJSON would need the
-		// joint slot, which the open project holds).
+		// the joint is checked with its own fields too, without making one (its
+		// fromJSON would need the joint slot, which the open project holds).
 		for (const auto& dj : j.at("diagrams")) GraphicalHypergraph::fromJSON(dj, settings.layout);
-		GraphicalHypergraph::fromJSON(j.at("joint"), settings.layout);
+		JointGraphicalHypergraph::checkJSON(j.at("joint"), settings.layout);
 		if (j.contains("recent_colours")) {
 			for (const auto& c : j.at("recent_colours")) {
 				try { colorFromHex(c.get<std::string>()); }
@@ -561,11 +642,12 @@ namespace app_logic {
 				}
 			}
 		}
-		j.at("active_index").get<int>();
+		activeIndexOf(j);
 	}
 
 	std::unique_ptr<Project> Project::load(const std::filesystem::path& path) {
-		const json j = readProjectFile(path);
+		std::uint64_t mark = 0;
+		const json j = readProjectFile(path, &mark);
 
 		auto p = std::make_unique<Project>(j.at("name").get<std::string>());
 		p->editors_.clear();
@@ -581,10 +663,12 @@ namespace app_logic {
 		auto initialLayout = [](const GraphicalHypergraph& g) {
 			return g.getLayerLayout().empty() && !g.getAllNodes().empty() ? InitialLayout::Compute : InitialLayout::Keep;
 		};
+		std::unordered_set<std::string> ids;
 		for (const auto& dj : j.at("diagrams")) {
 			// With the project's settings: a layout drawn with them is kept, and
 			// following the project (follow) does not lay it out again.
 			auto gh = GraphicalHypergraph::fromJSON(dj, p->settings_->layout);
+			giveOwnId(ids, gh);
 			const InitialLayout layout = initialLayout(gh);
 			p->editors_.emplace_back(std::make_unique<HypergraphEditor>(std::move(gh), layout));
 			p->follow(*p->editors_.back());
@@ -598,10 +682,15 @@ namespace app_logic {
 		p->syncJointNames(); // files saved before the joint followed renames
 
 		// Projects saved before recent colours existed simply start with none.
+		// The app keeps MAX_RECENT_COLOURS, each once; a file edited elsewhere may
+		// list more, which would all be drawn as swatches: only the first are kept.
 		if (j.contains("recent_colours")) {
 			for (const auto& c : j.at("recent_colours")) {
 				try {
-					p->recent_colours_.push_back(colorFromHex(c.get<std::string>()));
+					const Color colour = colorFromHex(c.get<std::string>());
+					if (static_cast<int>(p->recent_colours_.size()) < MAX_RECENT_COLOURS
+						&& std::find(p->recent_colours_.begin(), p->recent_colours_.end(), colour) == p->recent_colours_.end())
+						p->recent_colours_.push_back(colour);
 				}
 				catch (const std::invalid_argument& e) {
 					throw std::runtime_error(hypergraph_logic::text(LogicText::tr("El archivo del proyecto está dañado: %1"), e.what()));
@@ -611,10 +700,11 @@ namespace app_logic {
 
 		// -1 is the joint; a damaged file may hold anything else, which would
 		// later index outside the diagrams.
-		const int active = j.at("active_index").get<int>();
+		const std::optional<int> active = activeIndexOf(j);
 		const int diagrams = static_cast<int>(p->editors_.size());
-		p->active_index_ = (active >= -1 && active < diagrams) ? active : (diagrams > 0 ? 0 : -1);
+		p->active_index_ = (active && *active >= -1 && *active < diagrams) ? *active : (diagrams > 0 ? 0 : -1);
 		p->file_path_ = path;
+		p->file_mark_ = mark;
 		p->forgetHistory();
 
 		return p;

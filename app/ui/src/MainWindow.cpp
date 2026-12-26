@@ -17,12 +17,16 @@
 #include "ProjectSettingsDialog.h"
 #include "LanguageButton.h"
 #include "NativeWindow.h"
+#include "FocusRing.h"
 
 #include <QApplication>
 #include <QButtonGroup>
 #include <QClipboard>
 #include <QCursor>
 #include <QGuiApplication>
+#include <QScreen>
+#include <QSessionManager>
+#include <QScrollArea>
 #include <QDesktopServices>
 #include <QStandardPaths>
 #include <QUrl>
@@ -49,6 +53,9 @@
 #include <QVBoxLayout>
 #include <QWidget>
 
+#include <algorithm>
+#include <chrono>
+
 using namespace app_logic;
 using namespace hypergraph_logic;
 
@@ -56,7 +63,18 @@ namespace ui {
 
     namespace {
         constexpr int MAX_RECENT_PROJECTS = 8;
+        // The smallest window that still shows the drawing under the tabs and the panel.
+        const QSize MIN_WINDOW(800, 600);
         const char* const RECENT_KEY = "recentProjects";
+
+        // Paths that name the same file: on Windows, whatever their case.
+        bool samePath(const QString& a, const QString& b) {
+#ifdef Q_OS_WIN
+            return a.compare(b, Qt::CaseInsensitive) == 0;
+#else
+            return a == b;
+#endif
+        }
         QString projectFilter() { return Tr::tr("Proyectos de Taller Matrix Harris (*.json)"); }
 
         // "1 caja" / "3 cajas".
@@ -84,11 +102,24 @@ namespace ui {
         , project_(std::move(project))
     {
         setAcceptDrops(true);
+        style::ringKeyboardFocus();
         setupMenuBar();
         setupCentralArea();
         setupStatusBar();
         buildFromProject();
         updateWindowTitle();
+
+        // The system waits for the answer, so it is given before returning.
+        connect(qApp, &QGuiApplication::commitDataRequest, this, [this](QSessionManager& session) {
+            if (session.allowsInteraction() && !mayEndSession()) session.cancel();
+        }, Qt::DirectConnection);
+
+        // Room for the drawing. Qt allowed 310 x 288, where the tab strip and
+        // the floating panel took the whole window and no diagram could be
+        // seen. Never more than the screen (less a window frame).
+        const QScreen* on = screen() ? screen() : QGuiApplication::primaryScreen();
+        const QSize room = on ? on->availableGeometry().size() - QSize(16, 48) : MIN_WINDOW;
+        setMinimumSize(MIN_WINDOW.boundedTo(room));
     }
 
     MainWindow::~MainWindow() {
@@ -183,10 +214,10 @@ QMenuBar::item:pressed { background: #E2E4FF; color: #312E81; }
         action_panel_->setCheckable(true);
         action_panel_->setChecked(true);
         connect(action_panel_, &QAction::toggled, this, [this](bool on) { minimize_panel_->setVisible(on); });
-        QAction* barra = ver->addAction(Tr::tr("Barra de estado"));
-        barra->setCheckable(true);
-        barra->setChecked(true);
-        connect(barra, &QAction::toggled, this, [this](bool on) { statusBar()->setVisible(on); });
+        action_barra_estado_ = ver->addAction(Tr::tr("Barra de estado"));
+        action_barra_estado_->setCheckable(true);
+        action_barra_estado_->setChecked(true);
+        connect(action_barra_estado_, &QAction::toggled, this, [this](bool on) { statusBar()->setVisible(on); });
         ver->addSeparator();
         action_pantalla_completa_ = ver->addAction(Tr::tr("Pantalla completa"));
         action_pantalla_completa_->setShortcut(QKeySequence(QStringLiteral("F11")));
@@ -302,8 +333,21 @@ QMenuBar::item:pressed { background: #E2E4FF; color: #312E81; }
     void MainWindow::startTutorialIfFirstRun(bool force) {
         QSettings settings;
         if (!force && !tutorial::pendingAtStartup(settings)) return;
-        // As soon as the window is on screen.
-        QTimer::singleShot(0, this, [this] { runTutorial(true); });
+        // As soon as the window is on screen, and nothing is open over it: the
+        // tour replaces the project, which a dialog (the crossings' progress,
+        // whose worker edits it; a box's properties) or a menu may be using.
+        // It comes after the Gurobi check, by when the user may have opened one.
+        startTutorialWhenFree();
+    }
+
+    void MainWindow::startTutorialWhenFree() {
+        QTimer::singleShot(0, this, [this] {
+            if (QApplication::activeModalWidget() || QApplication::activePopupWidget()) {
+                QTimer::singleShot(250, this, [this] { startTutorialWhenFree(); });
+                return;
+            }
+            runTutorial(true);
+        });
     }
 
     void MainWindow::runTutorial(bool first_run) {
@@ -368,8 +412,16 @@ QMenuBar::item:pressed { background: #E2E4FF; color: #312E81; }
                 adoptProject(Project::load(own_file));
                 return;
             }
-            catch (const std::exception&) {
-                // Moved or broken meanwhile: a new project instead.
+            catch (const std::exception& e) {
+                // Moved or broken meanwhile: a new project instead. The user is
+                // told, once the tour has left the window.
+                const QString name = QFileInfo(QString::fromStdWString(own_file.wstring())).fileName();
+                const QString text = Tr::tr("No se ha podido volver a abrir «%1» al terminar el tutorial, "
+                                            "así que se ha creado un proyecto nuevo.\n\n%2")
+                    .arg(style::shownName(name), QString::fromStdString(e.what()));
+                QMetaObject::invokeMethod(this, [this, text] {
+                    dialogs::showError(this, Tr::tr("No se ha podido abrir el proyecto"), text);
+                }, Qt::QueuedConnection);
             }
         }
         adoptProject(std::make_unique<Project>(Tr::tr("Nuevo proyecto").toStdString(), app_defaults::load()));
@@ -435,6 +487,8 @@ QMenuBar::item:pressed { background: #E2E4FF; color: #312E81; }
 
         central_view_ = new DiagramView(nullptr, view_wrapper);
         central_view_->setFrameShape(QFrame::NoFrame);
+        // Whatever the system's colours: the connections are drawn in black.
+        central_view_->setBackgroundBrush(Qt::white);
         view_layout->addWidget(central_view_, 1);
         connect(central_view_, &DiagramView::zoomChanged, this, &MainWindow::updateZoomLabel);
 
@@ -737,6 +791,7 @@ QToolButton#helpButton:hover { background: #EEF0FF; border-color: #6366F1; }
             existing = *answer;
         }
 
+        finishPendingRemovals();
         DiagramScene* active = activeScene();
         if (active) active->cancelInteraction();
         const auto from = active ? active->nodeCenters() : DiagramScene::NodeCenters();
@@ -760,10 +815,27 @@ QToolButton#helpButton:hover { background: #EEF0FF; border-color: #6366F1; }
         return qobject_cast<DiagramScene*>(central_view_->scene());
     }
 
+    void MainWindow::finishPendingRemovals() {
+        for (DiagramScene* scene : scenes_) scene->finishPendingRemoval();
+        if (joint_scene_) joint_scene_->finishPendingRemoval();
+    }
+
+    void MainWindow::finishPendingEdits() {
+        tab_bar_->finishRename();
+        finishPendingRemovals();
+    }
+
     void MainWindow::switchToTab(int index) {
-        // A selection pending on the diagram being left does not carry over.
-        if (auto* old_scene = activeScene())
+        // A selection pending on the diagram being left does not carry over,
+        // nor a box being dragged there (its release comes to the next one).
+        if (auto* old_scene = activeScene()) {
             old_scene->cancelInteraction();
+            old_scene->dropMouse();
+            // A block still fading out is removed now: a fade ending later, in
+            // a diagram not on show, could end inside a dialog's loop (the
+            // progress of a minimisation started next, whose worker is editing).
+            old_scene->finishPendingRemoval();
+        }
         hint_banner_->setHint(QString());
 
         // Save the current zoom before switching.
@@ -869,7 +941,8 @@ QToolButton#helpButton:hover { background: #EEF0FF; border-color: #6366F1; }
 
     void MainWindow::updateWindowTitle() {
         updateProjectHistoryActions(); // every change of the project ends up here
-        QString title = QString::fromStdString(project_->getName());
+        session_answered_.setRemainingTime(0);
+        QString title = style::shownName(QString::fromStdString(project_->getName()));
         if (project_->hasUnsavedChanges()) title += QStringLiteral(" *");
         setWindowTitle(title + Tr::tr(" — Taller Matrix Harris"));
     }
@@ -942,11 +1015,14 @@ QToolButton#helpButton:hover { background: #EEF0FF; border-color: #6366F1; }
         if (!path.isEmpty()) openProject(path);
     }
 
-    void MainWindow::openProject(const QString& path) {
+    void MainWindow::openProject(const QString& given) {
         if (refuseDuringTutorial()) return;
+        // A path typed in a console may be relative to its folder: the project
+        // is saved where it is, whatever the current folder is by then.
+        const QString path = QFileInfo(given).absoluteFilePath();
         if (!QFileInfo::exists(path)) {
             dialogs::showError(this, Tr::tr("No se encuentra el proyecto"),
-                Tr::tr("El archivo «%1» ya no existe o se ha movido.").arg(path));
+                Tr::tr("El archivo «%1» ya no existe o se ha movido.").arg(style::shownPath(QDir::toNativeSeparators(path))));
             forgetRecentProject(path);
             return;
         }
@@ -962,7 +1038,7 @@ QToolButton#helpButton:hover { background: #EEF0FF; border-color: #6366F1; }
         catch (const std::exception& e) {
             dialogs::showError(this, Tr::tr("No se ha podido abrir el proyecto"),
                 Tr::tr("«%1» no es un proyecto válido del Taller Matrix Harris.\n\n%2")
-                    .arg(QFileInfo(path).fileName(), QString::fromStdString(e.what())));
+                    .arg(style::shownName(QFileInfo(path).fileName()), QString::fromStdString(e.what())));
             return;
         }
         if (!mayContinue()) return;
@@ -972,13 +1048,13 @@ QToolButton#helpButton:hover { background: #EEF0FF; border-color: #6366F1; }
         try {
             adoptProject(Project::load(file));
             rememberRecentProject(path);
-            statusBar()->showMessage(Tr::tr("Proyecto abierto: %1").arg(QFileInfo(path).fileName()), 3000);
+            statusBar()->showMessage(Tr::tr("Proyecto abierto: %1").arg(style::shownName(QFileInfo(path).fileName())), 3000);
         }
         catch (const std::exception& e) {
             adoptProject(std::make_unique<Project>(Tr::tr("Nuevo proyecto").toStdString(), app_defaults::load()));
             dialogs::showError(this, Tr::tr("No se ha podido abrir el proyecto"),
                 Tr::tr("«%1» no es un proyecto válido del Taller Matrix Harris.\n\n%2")
-                    .arg(QFileInfo(path).fileName(), QString::fromStdString(e.what())));
+                    .arg(style::shownName(QFileInfo(path).fileName()), QString::fromStdString(e.what())));
         }
     }
 
@@ -992,21 +1068,25 @@ QToolButton#helpButton:hover { background: #EEF0FF; border-color: #6366F1; }
     }
 
     bool MainWindow::saveWithPath() {
+        finishPendingEdits();
         const QString suggested = project_->getFilePath().empty()
             ? QString::fromStdString(project_->getName()) + ".json"
             : QString::fromStdWString(project_->getFilePath().wstring());
         const QString path = QFileDialog::getSaveFileName(
             this, Tr::tr("Guardar proyecto"), suggested, projectFilter());
         if (path.isEmpty()) return false;
+        // The project takes the file's name, but only if the file is written.
+        const std::string old_name = project_->getName();
         try {
             project_->setName(QFileInfo(path).completeBaseName().toStdString());
             project_->save(std::filesystem::path(path.toStdWString()));
             rememberRecentProject(path);
             updateWindowTitle();
-            statusBar()->showMessage(Tr::tr("Proyecto guardado en %1").arg(QFileInfo(path).fileName()), 3000);
+            statusBar()->showMessage(Tr::tr("Proyecto guardado en %1").arg(style::shownName(QFileInfo(path).fileName())), 3000);
             return true;
         }
         catch (const std::exception& e) {
+            project_->setName(old_name);
             dialogs::showError(this, Tr::tr("No se ha podido guardar el proyecto"),
                 QString::fromStdString(e.what()));
             return false;
@@ -1014,6 +1094,16 @@ QToolButton#helpButton:hover { background: #EEF0FF; border-color: #6366F1; }
     }
 
     bool MainWindow::saveToKnownPath() {
+        finishPendingEdits();
+        // Someone else has saved the file since: writing it now would lose that.
+        if (project_->fileChangedElsewhere()) {
+            const QFileInfo file(QString::fromStdWString(project_->getFilePath().wstring()));
+            switch (dialogs::askToReplaceChangedFile(this, file.fileName())) {
+            case dialogs::ReplaceChoice::Replace: break;
+            case dialogs::ReplaceChoice::SaveAs:  return saveWithPath();
+            case dialogs::ReplaceChoice::Cancel:  return false;
+            }
+        }
         try {
             project_->save();
             updateWindowTitle();
@@ -1028,6 +1118,7 @@ QToolButton#helpButton:hover { background: #EEF0FF; border-color: #6366F1; }
     }
 
     void MainWindow::onExportarImagen() {
+        finishPendingEdits();
         DiagramScene* scene = activeScene();
         if (!scene || scene->items().isEmpty()) {
             dialogs::showInfo(this, Tr::tr("No hay nada que exportar"),
@@ -1047,18 +1138,21 @@ QToolButton#helpButton:hover { background: #EEF0FF; border-color: #6366F1; }
         if (QFileInfo(path).suffix().isEmpty())
             path += selected.contains("pdf") ? ".pdf" : selected.contains("JPEG") ? ".jpg" : ".png";
 
-        // Picture the diagram as it is, with no selection in progress.
+        // Picture the diagram as it is, with no selection in progress, nor a
+        // box still lifted by a drag whose release went to the dialog.
         scene->cancelInteraction();
+        scene->dropMouse();
         const bool ok = QFileInfo(path).suffix().compare("pdf", Qt::CaseInsensitive) == 0
             ? exporting::writePdf(path, QString::fromStdString(project_->getName()), { { name, scene } })
             : exporting::writeImage(path, scene);
 
-        if (ok) statusBar()->showMessage(Tr::tr("Esquema exportado a %1").arg(QFileInfo(path).fileName()), 4000);
+        if (ok) statusBar()->showMessage(Tr::tr("Esquema exportado a %1").arg(style::shownName(QFileInfo(path).fileName())), 4000);
         else    dialogs::showError(this, Tr::tr("No se ha podido exportar el esquema"),
-                    Tr::tr("No se ha podido escribir el archivo «%1».").arg(path));
+                    Tr::tr("No se ha podido escribir el archivo «%1».").arg(style::shownPath(QDir::toNativeSeparators(path))));
     }
 
     void MainWindow::onExportarProyecto() {
+        finishPendingEdits();
         // Every diagram in tab order, then the joint one.
         std::vector<exporting::Page> pages;
         for (int i = 0; i < project_->getDiagramCount(); ++i)
@@ -1070,7 +1164,7 @@ QToolButton#helpButton:hover { background: #EEF0FF; border-color: #6366F1; }
         StyledDialog dlg(StyledDialog::Badge::App, Tr::tr("Exportar proyecto"), this);
         dlg.setMessage(Tr::tr("Incluye %1 de «%2» y el esquema conjunto. ¿En qué formato quieres exportarlo?")
             .arg(count(project_->getDiagramCount(), Tr::tr("esquema"), Tr::tr("esquemas")),
-                 project_name));
+                 style::shownName(project_name)));
 
         auto* options = new QWidget;
         options->setStyleSheet(QStringLiteral(R"(
@@ -1101,7 +1195,7 @@ QToolButton#exportOption:checked { border: 2px solid #6366F1; background: #EEF0F
         QToolButton* as_pdf = option(style::Icon::PdfDocument,
             Tr::tr("Documento PDF\nUna página por esquema y el esquema conjunto al final"));
         QToolButton* as_png = option(style::Icon::ImageFolder,
-            Tr::tr("Imágenes PNG\nUna carpeta «%1» con una imagen por esquema").arg(project_name));
+            Tr::tr("Imágenes PNG\nUna carpeta «%1» con una imagen por esquema").arg(style::shownName(project_name)));
         auto* group = new QButtonGroup(options);
         group->addButton(as_pdf);
         group->addButton(as_png);
@@ -1115,9 +1209,11 @@ QToolButton#exportOption:checked { border: 2px solid #6366F1; background: #EEF0F
         const bool pdf = as_pdf->isChecked();
         settings.setValue("exportFormat", pdf ? "pdf" : "png");
 
-        // Picture every diagram as it is, with no selection in progress.
-        for (auto* s : scenes_) s->cancelInteraction();
+        // Picture every diagram as it is, with no selection in progress (nor
+        // a box lifted by a drag cut short).
+        for (auto* s : scenes_) { s->cancelInteraction(); s->dropMouse(); }
         joint_scene_->cancelInteraction();
+        joint_scene_->dropMouse();
 
         if (pdf) {
             QString path = QFileDialog::getSaveFileName(this, Tr::tr("Exportar proyecto como PDF"),
@@ -1131,12 +1227,12 @@ QToolButton#exportOption:checked { border: 2px solid #6366F1; background: #EEF0F
             QApplication::restoreOverrideCursor();
             if (!ok) {
                 dialogs::showError(this, Tr::tr("No se ha podido exportar el proyecto"),
-                    Tr::tr("No se ha podido escribir el archivo «%1».").arg(path));
+                    Tr::tr("No se ha podido escribir el archivo «%1».").arg(style::shownPath(QDir::toNativeSeparators(path))));
                 return;
             }
             showExportDone(Tr::tr("Proyecto exportado"),
                 Tr::tr("«%1» tiene %2, una por esquema.")
-                    .arg(QFileInfo(path).fileName(), count(static_cast<qsizetype>(pages.size()),
+                    .arg(style::shownName(QFileInfo(path).fileName()), count(static_cast<qsizetype>(pages.size()),
                         Tr::tr("página"), Tr::tr("páginas"))),
                 Tr::tr("Abrir PDF"), path);
             return;
@@ -1144,17 +1240,17 @@ QToolButton#exportOption:checked { border: 2px solid #6366F1; background: #EEF0F
 
         // ── PNG: a new folder named after the project ─────────────────────────
         const QString parent_dir = QFileDialog::getExistingDirectory(this,
-            Tr::tr("Elige dónde crear la carpeta «%1»").arg(project_name), defaultExportFolder());
+            Tr::tr("Elige dónde crear la carpeta «%1»").arg(style::shownName(project_name)), defaultExportFolder());
         if (parent_dir.isEmpty()) return;
 
         // Never mix with an earlier export: "Proyecto", "Proyecto (2)", ...
         const QString base = exporting::safeFileName(project_name);
         QString folder = QDir(parent_dir).filePath(base);
         for (int n = 2; QFileInfo::exists(folder); ++n)
-            folder = QDir(parent_dir).filePath(QStringLiteral("%1 (%2)").arg(base).arg(n));
+            folder = QDir(parent_dir).filePath(exporting::numberedName(base, n));
         if (!QDir().mkpath(folder)) {
             dialogs::showError(this, Tr::tr("No se ha podido exportar el proyecto"),
-                Tr::tr("No se ha podido crear la carpeta «%1».").arg(folder));
+                Tr::tr("No se ha podido crear la carpeta «%1».").arg(style::shownPath(QDir::toNativeSeparators(folder))));
             return;
         }
 
@@ -1165,7 +1261,7 @@ QToolButton#exportOption:checked { border: 2px solid #6366F1; background: #EEF0F
             if (!page.scene || page.scene->items().isEmpty()) { empty << page.title; continue; }
             QString file = exporting::safeFileName(page.title);
             for (int n = 2; used.contains(file.toLower()); ++n)
-                file = QStringLiteral("%1 (%2)").arg(exporting::safeFileName(page.title)).arg(n);
+                file = exporting::numberedName(exporting::safeFileName(page.title), n);
             used.insert(file.toLower());
             const QString path = QDir(folder).filePath(file + QStringLiteral(".png"));
             (exporting::writeImage(path, page.scene) ? written : failed) << file + QStringLiteral(".png");
@@ -1174,16 +1270,16 @@ QToolButton#exportOption:checked { border: 2px solid #6366F1; background: #EEF0F
 
         if (!failed.isEmpty()) {
             dialogs::showError(this, Tr::tr("No se han podido exportar todas las imágenes"),
-                Tr::tr("No se han podido escribir: %1.").arg(failed.join(QStringLiteral(", "))));
+                Tr::tr("No se han podido escribir: %1.").arg(style::shownList(failed)));
             return;
         }
         QString text = written.isEmpty()
             ? Tr::tr("Todos los esquemas están vacíos, así que la carpeta «%1» no contiene imágenes.")
-                  .arg(QFileInfo(folder).fileName())
-            : Tr::tr("La carpeta «%1» contiene %2.").arg(QFileInfo(folder).fileName(),
+                  .arg(style::shownName(QFileInfo(folder).fileName()))
+            : Tr::tr("La carpeta «%1» contiene %2.").arg(style::shownName(QFileInfo(folder).fileName()),
                   count(written.size(), Tr::tr("imagen"), Tr::tr("imágenes")));
         if (!empty.isEmpty() && !written.isEmpty())
-            text += Tr::tr("\n\nSin imagen por estar vacíos: %1.").arg(empty.join(QStringLiteral(", ")));
+            text += Tr::tr("\n\nSin imagen por estar vacíos: %1.").arg(style::shownList(empty));
         showExportDone(Tr::tr("Proyecto exportado"), text, Tr::tr("Abrir carpeta"), folder);
     }
 
@@ -1219,7 +1315,7 @@ QToolButton#exportOption:checked { border: 2px solid #6366F1; background: #EEF0F
     void MainWindow::rememberRecentProject(const QString& path) {
         const QString absolute = QFileInfo(path).absoluteFilePath();
         QStringList list = recentProjects();
-        list.removeAll(absolute);
+        list.removeIf([&absolute](const QString& other) { return samePath(other, absolute); });
         list.prepend(absolute);
         while (list.size() > MAX_RECENT_PROJECTS) list.removeLast();
         QSettings().setValue(RECENT_KEY, list);
@@ -1227,7 +1323,9 @@ QToolButton#exportOption:checked { border: 2px solid #6366F1; background: #EEF0F
 
     void MainWindow::forgetRecentProject(const QString& path) {
         QStringList list = recentProjects();
-        list.removeAll(QFileInfo(path).absoluteFilePath());
+        list.removeIf([absolute = QFileInfo(path).absoluteFilePath()](const QString& other) {
+            return samePath(other, absolute);
+        });
         QSettings().setValue(RECENT_KEY, list);
     }
 
@@ -1240,8 +1338,17 @@ QToolButton#exportOption:checked { border: 2px solid #6366F1; background: #EEF0F
         }
         int n = 1;
         for (const QString& path : list) {
-            QAction* a = recent_menu_->addAction(QStringLiteral("%1   %2").arg(n++).arg(QFileInfo(path).completeBaseName()));
-            a->setToolTip(QDir::toNativeSeparators(path));
+            // A file name is shown as it is: "&" is not a shortcut, nor "<b>" (possible
+            // outside Windows) markup.
+            const QFileInfo file(path);
+            QString text = style::shownName(file.completeBaseName());
+            // Projects with the same name (one per folder, say) also show theirs.
+            const auto same_name = std::count_if(list.begin(), list.end(), [&file](const QString& other) {
+                return samePath(QFileInfo(other).completeBaseName(), file.completeBaseName());
+            });
+            if (same_name > 1) text += QStringLiteral("  (%1)").arg(style::shownPath(QDir::toNativeSeparators(file.absolutePath()), 40));
+            QAction* a = recent_menu_->addAction(QStringLiteral("%1   %2").arg(QString::number(n++), style::menuName(text)));
+            a->setToolTip(style::plainTip(style::shownPath(QDir::toNativeSeparators(path), style::SHOWN_NAME_IN_TIP)));
             connect(a, &QAction::triggered, this, [this, path] { openProject(path); });
         }
         recent_menu_->addSeparator();
@@ -1255,6 +1362,7 @@ QToolButton#exportOption:checked { border: 2px solid #6366F1; background: #EEF0F
     // ============================================================================
 
     void MainWindow::onDeshacer() {
+        finishPendingRemovals();
         try {
             int idx = project_->getActiveIndex();
             if (idx == -1) project_->getJointEditor().undo();
@@ -1302,8 +1410,11 @@ QToolButton#exportOption:checked { border: 2px solid #6366F1; background: #EEF0F
     }
 
     void MainWindow::onRehacer() {
+        finishPendingRemovals();
         try {
             int idx = project_->getActiveIndex();
+            // That removal was a new step: what could be redone is gone.
+            if (idx == -1 ? !project_->getJointEditor().canRedo() : !project_->getEditor(idx).canRedo()) return;
             if (idx == -1) project_->getJointEditor().redo();
             else           project_->getEditor(idx).redo();
             project_->syncJointNames();
@@ -1340,8 +1451,12 @@ QToolButton#exportOption:checked { border: 2px solid #6366F1; background: #EEF0F
     }
 
     void MainWindow::onPantallaCompleta(bool on) {
-        if (on) showFullScreen();
-        else    showMaximized();
+        if (on) {
+            if (isVisible()) maximised_before_ = isMaximized();
+            showFullScreen();
+        }
+        else if (maximised_before_) showMaximized();
+        else                        showNormal();
     }
 
     // ============================================================================
@@ -1360,6 +1475,7 @@ QToolButton#exportOption:checked { border: 2px solid #6366F1; background: #EEF0F
 
     void MainWindow::duplicateDiagram(int index) {
         if (index < 0 || index >= project_->getDiagramCount()) return;
+        finishPendingEdits(); // the copy takes the name typed, and not the block going
         if (auto* scene = activeScene()) scene->cancelInteraction();
 
         const QString original = QString::fromStdString(project_->getDiagramName(index));
@@ -1372,7 +1488,7 @@ QToolButton#exportOption:checked { border: 2px solid #6366F1; background: #EEF0F
         tab_bar_->addTab(scene, name);
         switchToTab(new_index);
         updateWindowTitle();
-        statusBar()->showMessage(Tr::tr("«%1» duplicado como «%2»").arg(original, name), 4000);
+        statusBar()->showMessage(Tr::tr("«%1» duplicado como «%2»").arg(style::shownName(original), style::shownName(name)), 4000);
     }
 
     void MainWindow::showTabMenu(int index, const QPoint& global_pos) {
@@ -1391,6 +1507,10 @@ QToolButton#exportOption:checked { border: 2px solid #6366F1; background: #EEF0F
 
     void MainWindow::onMinimizeCrossings() {
         int idx = project_->getActiveIndex();
+        // The minimisation runs on another thread while the progress dialog
+        // handles events: a block still fading out is removed first, not
+        // meanwhile (and the layers below are read after it).
+        if (DiagramScene* scene = activeScene()) scene->finishPendingRemoval();
         try {
             MinimizingProgressDialog::Options opts;
 
@@ -1475,6 +1595,9 @@ QToolButton#exportOption:checked { border: 2px solid #6366F1; background: #EEF0F
 
     void MainWindow::onRemoveDiagram(int index) {
         if (index < 0 || index >= static_cast<int>(scenes_.size())) return;
+        // A block going in its scene, or in the joint, which loses its boxes; and
+        // the name being typed, which it keeps if it is brought back.
+        finishPendingEdits();
 
         // No need to ask: Proyecto › Deshacer brings it back.
         const QString name = QString::fromStdString(project_->getDiagramName(index));
@@ -1501,7 +1624,7 @@ QToolButton#exportOption:checked { border: 2px solid #6366F1; background: #EEF0F
             updateUndoRedoActions();
         }
         updateWindowTitle();
-        statusBar()->showMessage(Tr::tr("Esquema «%1» eliminado (Ctrl+Alt+Z lo recupera)").arg(name), 5000);
+        statusBar()->showMessage(Tr::tr("Esquema «%1» eliminado (Ctrl+Alt+Z lo recupera)").arg(style::shownName(name)), 5000);
     }
 
     // ============================================================================
@@ -1515,14 +1638,15 @@ QToolButton#exportOption:checked { border: 2px solid #6366F1; background: #EEF0F
         action_deshacer_proyecto_->setEnabled(can_undo);
         action_rehacer_proyecto_->setEnabled(can_redo);
         action_deshacer_proyecto_->setText(can_undo
-            ? Tr::tr("Deshacer: %1").arg(QString::fromStdString(project_->projectUndoLabel()))
+            ? Tr::tr("Deshacer: %1").arg(style::menuName(QString::fromStdString(project_->projectUndoLabel())))
             : Tr::tr("Deshacer"));
         action_rehacer_proyecto_->setText(can_redo
-            ? Tr::tr("Rehacer: %1").arg(QString::fromStdString(project_->projectRedoLabel()))
+            ? Tr::tr("Rehacer: %1").arg(style::menuName(QString::fromStdString(project_->projectRedoLabel())))
             : Tr::tr("Rehacer"));
     }
 
     void MainWindow::onProjectHistory(bool undo) {
+        finishPendingEdits(); // the tabs are made again
         if (undo ? !project_->canUndoProjectChange() : !project_->canRedoProjectChange()) return;
         const QString what = QString::fromStdString(undo ? project_->projectUndoLabel() : project_->projectRedoLabel());
         if (auto* scene = activeScene()) scene->cancelInteraction();
@@ -1671,8 +1795,12 @@ QLabel#what { color: #3A4050; }
                 { Tr::tr("Rueda"), Tr::tr("Zoom en la miniatura") } } },
         });
 
-        dlg.setBody(body);
+        // Two long columns: on a small screen (1920 x 1080 at 160 %, 1366 x 768
+        // at 125 %) they scroll, and "Cerrar" stays on the screen.
+        QScrollArea* holder = dialogs::scrollingBody(body);
+        dlg.setBody(holder);
         dlg.addButton(Tr::tr("Cerrar"), 0, StyledDialog::ButtonStyle::Primary, true, true);
+        dialogs::fitScrollingBody(dlg, holder);
         dlg.exec();
     }
 
@@ -1693,13 +1821,23 @@ QLabel#what { color: #3A4050; }
     // ============================================================================
 
     void MainWindow::closeEvent(QCloseEvent* event) {
+        // Another thread is editing the project (the app may be asked to quit
+        // at any moment): it closes once that ends.
+        if (MinimizingProgressDialog::working() && !replaced_) {
+            event->ignore();
+            MinimizingProgressDialog::whenIdle(this, [this] { close(); });
+            return;
+        }
         // During the tour the open project is the example: nothing to keep
         // (the user's own was saved or dropped when the tour began).
         if (tutorial_running_ || closing_for_update_ || replaced_) { // nothing to keep / already asked / handed over
             event->accept();
             return;
         }
-        if (mayContinue()) event->accept();
+        // The session is ending, and the user has just answered (see
+        // mayEndSession): unless this very step finds something new to keep.
+        finishPendingEdits();
+        if (!session_answered_.hasExpired() || mayContinue()) event->accept();
         else event->ignore();
     }
 
@@ -1714,7 +1852,9 @@ QLabel#what { color: #3A4050; }
         const QString path = event->mimeData()->urls().front().toLocalFile();
         event->acceptProposedAction();
         // Opened once the drop has finished, so no dialog runs inside it.
-        QMetaObject::invokeMethod(this, [this, path] { openProject(path); }, Qt::QueuedConnection);
+        QMetaObject::invokeMethod(this, [this, path] {
+            MinimizingProgressDialog::whenIdle(this, [this, path] { openProject(path); });
+        }, Qt::QueuedConnection);
     }
 
     void MainWindow::switchLanguage(i18n::Language language) {
@@ -1724,6 +1864,11 @@ QLabel#what { color: #3A4050; }
     void MainWindow::switchLanguage(i18n::Language language, std::optional<Tour> tour) {
         if (language == i18n::language() || replaced_) return;
         if (tutorial_running_) return; // the tour hands the project back first (see runTutorial)
+        // An edit under way in this window (a diagram's name being typed) is
+        // finished now, while this window has the project: the focus it would
+        // lose as the new window shows would finish it later, here, with the
+        // project gone.
+        if (QWidget* focus = QApplication::focusWidget(); focus && isAncestorOf(focus)) focus->clearFocus();
         QSettings settings;
         i18n::save(settings, language);
 
@@ -1745,7 +1890,12 @@ QLabel#what { color: #3A4050; }
         for (std::size_t i = 0; i < before.second.size(); ++i) diagram_names.emplace_back(before.second[i], after.second[i]);
         translateDefaultNames(project_names, diagram_names, tour.has_value());
 
-        if (auto* scene = activeScene()) scene->cancelInteraction();
+        // From here this window's scenes must not touch the editors, which go to
+        // the new window: a block still fading out is removed now, while this
+        // window has the project, and not during the swap below (its events are
+        // handled), behind the new window's back.
+        for (DiagramScene* scene : scenes_) scene->settle();
+        if (joint_scene_) joint_scene_->settle();
         const bool panel = action_panel_->isChecked();
 
         // The new window covers this one, already painted and without the
@@ -1753,15 +1903,23 @@ QLabel#what { color: #3A4050; }
         // This one keeps showing its diagram meanwhile (its scenes go with it;
         // they only touch the editors when the user acts on them).
         auto* next = new MainWindow(std::move(project_));
+        // Nothing in this window may act on the project from here: its tabs
+        // (a rename, a click) would reach a window without one.
+        tab_bar_->blockSignals(true);
         next->setAttribute(Qt::WA_DeleteOnClose);
         next->setUpdateChecker(update_checker_);
         next->action_panel_->setChecked(panel);
+        next->action_barra_estado_->setChecked(action_barra_estado_->isChecked());
+        if (minimize_mode_ == MinimizeMode::Slow) next->mode_slow_btn_->setChecked(true);
         native::disableTransitions(this);
         native::disableTransitions(next);
         // A new window shows before it has painted: it starts invisible and
         // appears once painted, all at once.
         next->setWindowOpacity(0.0);
-        if (isFullScreen()) next->action_pantalla_completa_->setChecked(true);
+        if (isFullScreen()) {
+            next->action_pantalla_completa_->setChecked(true);
+            next->maximised_before_ = maximised_before_;
+        }
         else if (isMaximized()) next->showMaximized();
         else {
             next->setGeometry(geometry());
@@ -1816,16 +1974,40 @@ QLabel#what { color: #3A4050; }
     }
 
     bool MainWindow::prepareToCloseForUpdate() {
+        // With a dialog open (the crossings' progress, whose worker is editing
+        // the project; a box's properties; a menu) the project is not asked
+        // about or saved now.
+        if (QApplication::activeModalWidget() || QApplication::activePopupWidget()) return false;
         // During the tour the open project is the example: nothing to keep.
         closing_for_update_ = tutorial_running_ || mayContinue();
         return closing_for_update_;
     }
 
+    bool MainWindow::mayEndSession() {
+        // Handed over, already asked, or the tour's example: nothing to keep.
+        if (replaced_ || closing_for_update_ || tutorial_running_) return true;
+        while (QWidget* menu = QApplication::activePopupWidget())
+            if (!menu->close()) break;
+        // The worker behind the progress dialog is editing the project: not
+        // even whether it has changes can be looked at.
+        for (const QWidget* w : QApplication::topLevelWidgets())
+            if (w->isVisible() && dynamic_cast<const MinimizingProgressDialog*>(w)) return false;
+        // Another dialog may hold on to the boxes it is about: no saving under it.
+        if (QApplication::activeModalWidget()) return !project_->hasUnsavedChanges();
+        if (!mayContinue()) return false;
+        // The system may take a while, asking the other programs.
+        session_answered_.setRemainingTime(std::chrono::minutes(2));
+        return true;
+    }
+
     bool MainWindow::mayContinue() {
+        // A block still fading out, or a name being typed, is a change too: it
+        // is made before asking.
+        finishPendingEdits();
         if (!project_->hasUnsavedChanges()) return true;
         const auto choice = dialogs::askToSave(this,
             Tr::tr("«%1» tiene cambios sin guardar. Si continúas sin guardarlos, se perderán.")
-                .arg(QString::fromStdString(project_->getName())));
+                .arg(style::shownName(QString::fromStdString(project_->getName()))));
 
         if (choice == dialogs::SaveChoice::Save)
             return project_->getFilePath().empty() ? saveWithPath() : saveToKnownPath();

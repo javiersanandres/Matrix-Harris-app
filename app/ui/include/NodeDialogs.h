@@ -49,7 +49,7 @@ public:
     bool fontSizeForAll() const;
 
     // Whether the background colour, text colour or font size should become the
-    // project's default for new boxes ("Por defecto en el proyecto").
+    // diagram's default for new boxes ("Establecer por defecto en el esquema").
     bool colourAsDefault() const;
     bool fontColourAsDefault() const;
     bool fontSizeAsDefault() const;

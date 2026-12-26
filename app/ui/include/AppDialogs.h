@@ -7,6 +7,7 @@
 class QHBoxLayout;
 class QLabel;
 class QPushButton;
+class QScrollArea;
 class QVBoxLayout;
 
 namespace ui {
@@ -94,6 +95,20 @@ namespace ui {
         // should look the same.
         QString styleSheet();
 
+        // Where a window of `size` goes: centred on `host`'s window (on the
+        // screen without one), but whole on that window's screen, its top left
+        // corner first when it is larger. The app's dialogs have no title bar
+        // to drag them back by, and a main window near a corner of the screen
+        // put them partly off it.
+        QPoint placeOnScreen(const QSize& size, const QWidget* host);
+
+        // `body` in a frameless scroll area, to pass to setBody, and, once the
+        // dialog has all its parts, fitted: whole when the screen has room,
+        // otherwise as tall as there is room for, scrolling with a slim bar,
+        // so the dialog and its buttons stay on the screen.
+        QScrollArea* scrollingBody(QWidget* body);
+        void fitScrollingBody(StyledDialog& dialog, QScrollArea* holder);
+
         // Something went wrong: a single "Entendido" button.
         void showError(QWidget* parent, const QString& title, const QString& text);
         void showWarning(QWidget* parent, const QString& title, const QString& text);
@@ -107,6 +122,11 @@ namespace ui {
         // "Guardar / No guardar / Cancelar" before throwing away changes.
         enum class SaveChoice { Save, Discard, Cancel };
         SaveChoice askToSave(QWidget* parent, const QString& text);
+
+        // The project's file holds changes saved elsewhere, which saving would
+        // lose: "Sustituirlo / Cancelar / Guardar como…".
+        enum class ReplaceChoice { Replace, SaveAs, Cancel };
+        ReplaceChoice askToReplaceChangedFile(QWidget* parent, const QString& file_name);
 
     } // namespace dialogs
 

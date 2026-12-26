@@ -151,5 +151,38 @@ namespace app_logic {
             EXPECT_FALSE(ui::clipboard::hasPiece());
         }
 
+        // Fields of another type, from another program: nothing to paste, and no
+        // exception (these run in Qt slots, where one would end the application).
+        TEST(PieceClipboard, FieldsOfAnotherTypeAreNothingToPaste) {
+            ensureApplication();
+            auto put = [](const char* text) {
+                auto* data = new QMimeData;
+                data->setData(QString::fromLatin1(ui::clipboard::MIME_TYPE), QByteArray(text));
+                QGuiApplication::clipboard()->setMimeData(data);
+            };
+            for (const char* text : { R"({"format":1,"version":1,"graph":{}})",
+                                      R"({"format":"matrix-harris-piece","version":"1","graph":{}})",
+                                      R"({"format":"matrix-harris-piece","version":1.5,"graph":{}})",
+                                      R"([1, 2])" }) {
+                put(text);
+                EXPECT_NO_THROW(EXPECT_FALSE(ui::clipboard::hasPiece())) << text;
+                EXPECT_NO_THROW(EXPECT_TRUE(ui::clipboard::description().isEmpty())) << text;
+            }
+
+            // A real piece whose description and count are of another type: it can
+            // still be pasted, and the count is the piece's own.
+            Project p("P");
+            fill(p.getEditor(0));
+            const auto& g = p.getEditor(0).getGraph();
+            ui::clipboard::copy(g.copyOf(g.getComponentNodes(named(g, "1").get())), QStringLiteral("x"));
+            const QByteArray copied = QGuiApplication::clipboard()->mimeData()->data(QString::fromLatin1(ui::clipboard::MIME_TYPE));
+            nlohmann::json payload = nlohmann::json::parse(copied.constData(), copied.constData() + copied.size());
+            payload["description"] = 7;
+            payload["boxes"] = "muchas";
+            put(payload.dump().c_str());
+            EXPECT_NO_THROW(EXPECT_TRUE(ui::clipboard::hasPiece()));
+            EXPECT_NO_THROW(EXPECT_EQ(ui::clipboard::description(), QStringLiteral("2 cajas")));
+        }
+
     } // namespace copy_paste_tests
 } // namespace app_logic

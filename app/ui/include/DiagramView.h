@@ -53,10 +53,12 @@ namespace ui {
         // Apply an absolute zoom factor (used when restoring saved zoom on tab switch).
         // Sets the view transform so that current_zoom_ == factor.
         void applyZoomFactor(double factor) {
-            if (factor <= 0.0) return;
+            // Exactly, out of the steps' range too: a saved fit may be below it.
+            if (!(factor > 0.0)) return;
             resetTransform();
-            current_zoom_ = 1.0;
-            applyZoom(factor);
+            scale(factor, factor);
+            current_zoom_ = factor;
+            emit zoomChanged(current_zoom_);
         }
 
         // Thumbnail mode (tab miniatures): the scene cannot be edited, any left

@@ -206,27 +206,10 @@ namespace ui {
         // Cajas nuevas.
         addSection(Tr::tr("Valores iniciales de las cajas nuevas"),
             Tr::tr("Cada caja nueva empieza así, y después puedes cambiarla desde sus propiedades. "));
-        shape_ = new QListWidget;
-        shape_->setObjectName("shapeList");
-        shape_->setViewMode(QListView::IconMode);
-        shape_->setFlow(QListView::LeftToRight);
-        shape_->setWrapping(false);
-        shape_->setMovement(QListView::Static);
-        shape_->setResizeMode(QListView::Adjust);
-        shape_->setIconSize(QSize(46, 34));
-        shape_->setGridSize(QSize(98, 72));
-        shape_->setFixedHeight(80);
-        shape_->setMinimumWidth(4 * 98 + 8);
-        shape_->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-        shape_->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-        shape_->setCursor(Qt::PointingHandCursor);
-        for (NodeShape s : { NodeShape::Rectangle, NodeShape::RoundedRectangle, NodeShape::Circle, NodeShape::Rhombus }) {
-            auto* item = new QListWidgetItem(QIcon(shapeIcon(s, QSize(46, 34), dpr)), shapeName(s));
-            item->setData(Qt::UserRole, static_cast<int>(s));
-            item->setTextAlignment(Qt::AlignHCenter | Qt::AlignBottom);
-            item->setSizeHint(QSize(92, 66));
-            shape_->addItem(item);
-        }
+        auto* shapes = new ShapeList;
+        for (NodeShape s : { NodeShape::Rectangle, NodeShape::RoundedRectangle, NodeShape::Circle, NodeShape::Rhombus })
+            shapes->addShape(s, shapeIcon(s, ShapeList::PICTURE, dpr), shapeName(s));
+        shape_ = shapes;
         connect(shape_, &QListWidget::currentRowChanged, this, [this](int row) {
             if (syncing_ || row < 0) return;
             settings_.shape = static_cast<NodeShape>(shape_->item(row)->data(Qt::UserRole).toInt());
@@ -496,10 +479,11 @@ namespace ui {
         connect(scroll->verticalScrollBar(), &QScrollBar::rangeChanged, this, divider);
 
         // Enter in a field keeps what was typed there (see eventFilter), and
-        // otherwise only "Aceptar" answers it: never a button that refills the form.
+        // otherwise "Aceptar" answers it, or "Cancelar" when the keyboard is on it:
+        // never a button that refills the form.
         for (QAbstractSpinBox* field : findChildren<QAbstractSpinBox*>()) field->installEventFilter(this);
         for (QPushButton* button : findChildren<QPushButton*>())
-            if (button != accept) button->setAutoDefault(false);
+            if (button != accept && button != cancel) button->setAutoDefault(false);
 
         setSettings(current);
         dialog_theme::fitToWindow(this, banner, scroll, footer, 640);

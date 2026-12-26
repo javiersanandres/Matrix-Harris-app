@@ -471,6 +471,11 @@ namespace hypergraph_logic {
 		// Gives every box the graph's box sizes (see setLayoutSettings).
 		void shareBoxSizes();
 
+		// Gives every box the width its lines need: MIN_EVEN_PORT_SPACING * (k + 1)
+		// for the k lines of its fuller side. It depends only on the lines, so a
+		// file needs not say it.
+		void widenBoxesForTheirLines();
+
 		// ── mergeFrom ─────────────────────────────────────────────────────────────
 		//
 		// Merges the contents of another GraphicalHypergraph (passed by rvalue so
@@ -577,6 +582,15 @@ namespace hypergraph_logic {
 		// images, as far as its neighbours and the nearby lines allow; a box
 		// that cannot move stays as it was.
 		void restoreFanSymmetry();
+
+		// ── Stage 4.6b: keep every box's ports apart ──────────────────────────────
+		//
+		// The steps above move single ports, and in a crowded gap can bring two of
+		// one box side together, or to the same x. Any side with two ports closer
+		// than MIN_PORT_SPACING is spread out here to that spacing, each port
+		// moving as little as possible (those lined up with their line's other end
+		// least of all) and off the other lines' vertical segments. Every box has the width for it (widenBoxesForTheirLines).
+		void keepPortsApart();
 
 		// ── Stage 4.7: refine the greedy drawing with an integer model ────────────
 		//
@@ -738,13 +752,27 @@ namespace hypergraph_logic {
 		//   - each row's boxes left to right in its order, neighbours at least
 		//     their half widths plus block_sep apart (two dummies:
 		//     MIN_VERTICAL_SEP);
-		//   - a real box's ports within its width, never two at one x on a side;
+		//   - a real box's ports within its width, MIN_PORT_SPACING or more from
+		//     each other on a side; where there is room (see below), a tenth or
+		//     more of their even spacing, w / (k + 1), too, and from the corners;
+		//   - a dummy's ports in their row's order, block_sep or more from the box
+		//     beside it and MIN_VERTICAL_SEP or more from the next dummy's;
+		//   - two lines' vertical runs that cross the same heights of a layer gap,
+		//     one from a box above and one to a box below, a quarter of
+		//     MIN_VERTICAL_SEP (or of the ports' even spacing, if less) or more
+		//     apart, where there is room at both boxes;
 		//   - a straight line's bar at the bottom of the row above; any other
 		//     bar layer_gap or more from both rows, and horizontal_sep or more
 		//     from a bar whose span comes within MIN_VERTICAL_SEP of its own.
+		// There is room at a box's side if its ports and those across the layer
+		// gap within its width, MIN_VERTICAL_SEP each, take less than half of it.
+		// A crowded drawing breaks both spaces and is still the app's.
+		//
 		// These are what assignXCoordinates, assignPorts and assignYCoordinates
-		// guarantee. fromJSON drops a layout that breaks any (the graph is laid
-		// out again by whoever opens it). Protected for the tests.
+		// guarantee (the distances between ports, with room to spare: a drawing
+		// refused here would change every time its file is opened). fromJSON works
+		// the heights out itself, and drops a layout that breaks any rule (the
+		// graph is laid out again by whoever opens it). Protected for the tests.
 		std::optional<std::string> layoutProblem() const;
 
 	private:
@@ -756,16 +784,29 @@ namespace hypergraph_logic {
 		//     exactly one of them and its layer field saying which;
 		//   - every connection with sources and targets, none repeated, real
 		//     boxes only, going down (each source above each target);
+		//     Going strictly down, they cannot form a cycle. No two boxes are
+		//     connected twice, in one line or in two;
 		//   - every segment one layer long, of an original connection of the
-		//     graph, with only its origin's real boxes as real ends; each long
-		//     connection split into segments and each short one registered in
-		//     its layer; every dummy in exactly one segment from above and one
-		//     below, of a single connection;
+		//     graph, with only its origin's real boxes as real ends; each short
+		//     connection registered in its layer, and each long one split as
+		//     splitLongEdge does: one segment in every layer gap it crosses, with
+		//     all its boxes of those two layers, and one dummy in every layer
+		//     between; every dummy on a single connection;
 		//   - equivalence chains of two or more real boxes of one layer, each in
 		//     one chain, side by side (only dummies between them);
 		//   - desired layers between -1 and the box's layer, font sizes 1..400.
 		// Run by fromJSON, before anything uses what was read.
 		void checkWellFormed() const;
+
+		// ── removeImpliedConnections ──────────────────────────────────────────────
+		//
+		// Removes every connection that a longer path implies (a -> c with
+		// a -> b -> c), so that the connections are those of a partial order's
+		// diagram, and drops the layout if there was any. Returns whether there
+		// was. The editing code never leaves one, but versions 1.0.0 and 1.0.1
+		// could: refusing their files would lose the diagram for a connection
+		// that says nothing new. Only for a graph checkWellFormed accepted.
+		bool removeImpliedConnections();
 
 
 		// ── ID generation ─────────────────────────────────────────────────────────

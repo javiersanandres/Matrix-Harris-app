@@ -74,6 +74,7 @@ namespace hypergraph_logic {
         straightenSingleLinkChains();
         centerSingleHyperedgeTerminalNodes(assigner_ptrs);
         restoreFanSymmetry();
+        keepPortsApart();
         refinePortsWithMIP(bk_x);
     }
 

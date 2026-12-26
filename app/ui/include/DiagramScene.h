@@ -117,6 +117,24 @@ namespace ui {
         // Cancel any pending two-step interaction and return to Idle.
         void cancelInteraction();
 
+        // A block being taken out is removed when its fade ends. This ends the
+        // fade now, so the removal is done before whatever comes next: an edit
+        // run on another thread while events are handled (the progress dialog),
+        // or the project going to another window. Nothing if no fade is on.
+        void finishPendingRemoval();
+
+        // Leaves the editor alone from now on: no pending interaction, and no
+        // animation left to finish. For a scene about to go while its editor
+        // lives on elsewhere (see MainWindow::switchLanguage); a removal still
+        // fading is finished first.
+        void settle();
+
+        // A box being dragged or resized whose release will not come here (the
+        // window shows another diagram, or a dialog took the mouse): it would
+        // keep the mouse, and the next press on any box would move it. It goes
+        // back to its place; so does a block following the mouse (Mover bloque).
+        void dropMouse();
+
         bool isInteractionPending() const { return state_ != InteractionState::Idle; }
 
         // Current value, in [0, 1], of the breathing animation of candidate nodes.

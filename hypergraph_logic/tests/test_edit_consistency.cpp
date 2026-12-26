@@ -15,16 +15,23 @@
 
 #include <gtest/gtest.h>
 #include "GraphicalHypergraph.h"
+#include "JointGraphicalHypergraph.h"
+#include "PortAssignmentMIP.h"
 
 #include <algorithm>
 #include <chrono>
 #include <climits>
 #include <cmath>
+#include <functional>
 #include <limits>
+#include <set>
 #include <stdexcept>
+#include <string>
+#include <tuple>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
+#include <vector>
 
 namespace hypergraph_logic::edit_consistency_tests {
 
@@ -139,6 +146,49 @@ namespace hypergraph_logic::edit_consistency_tests {
 
         EXPECT_TRUE(lineFrom(g, a, c));
         EXPECT_TRUE(lineFrom(g, a, d));
+        EXPECT_EQ(linkProblems(g), "");
+    }
+
+    // A line p -> {t1, t2}, with s -> t1 on a line of its own and s -> m -> t2.
+    // Adding s as a source of the line regroups s -> t1, but s -> t2 would be
+    // implied by m: it is refused, as it is when s reaches no target directly.
+    TEST(EditConsistency, ASourceJoiningALineMustNotImplyItsOtherTargets) {
+        GraphicalHypergraph g("g");
+        auto p = g.createNode("p", 0, 0, nullptr);
+        auto s = g.createNode("s", 0, 1, nullptr);
+        auto t1 = g.createNode("t1", 1, 0, p);
+        auto m = g.createNode("m", 1, 1, s);
+        ASSERT_TRUE(g.addConnection(s, t1));
+        auto t2 = g.createNode("t2", 2, 0, m);
+        g.addTargetToEdge(lineFrom(g, p, t1), t2);
+        const auto line = lineFrom(g, p, t1);
+        ASSERT_TRUE(line && line->containsTarget(t2));
+
+        EXPECT_FALSE(g.canAddSourceToEdge(line, s));
+        EXPECT_THROW(g.addSourceToEdge(line, s), std::logic_error);
+        EXPECT_FALSE(line->containsSource(s));
+        EXPECT_FALSE(lineFrom(g, s, t2));
+        EXPECT_EQ(linkProblems(g), "");
+    }
+
+    // The same with a target: a line {a, b} -> c, with a -> t on a line of its own
+    // and b -> m -> t. Adding t to the line would join b to t, which m implies.
+    TEST(EditConsistency, ATargetJoiningALineMustNotBeImpliedByItsOtherSources) {
+        GraphicalHypergraph g("g");
+        auto a = g.createNode("a", 0, 0, nullptr);
+        auto b = g.createNode("b", 0, 1, nullptr);
+        auto c = g.createNode("c", 1, 0, a);
+        g.addSourceToEdge(lineFrom(g, a, c), b);
+        auto m = g.createNode("m", 1, 1, b);
+        auto t = g.createNode("t", 2, 0, m);
+        ASSERT_TRUE(g.addConnection(a, t));
+        const auto line = lineFrom(g, a, c);
+        ASSERT_TRUE(line && line->containsSource(b));
+
+        EXPECT_FALSE(g.canAddTargetToEdge(line, t));
+        EXPECT_THROW(g.addTargetToEdge(line, t), std::logic_error);
+        EXPECT_FALSE(line->containsTarget(t));
+        EXPECT_FALSE(lineFrom(g, b, t));
         EXPECT_EQ(linkProblems(g), "");
     }
 
@@ -467,6 +517,34 @@ namespace hypergraph_logic::edit_consistency_tests {
         EXPECT_EQ(linkProblems(g), "");
     }
 
+    // A chain dragged along its row far enough to pass other boxes moves as a
+    // whole; dropped between two members of another chain, it goes to that
+    // chain's nearer end instead of splitting it.
+    TEST(Relocation, AChainDroppedInsideAnotherGoesToItsNearerEnd) {
+        GraphicalHypergraph g("g");
+        auto p = g.createNode("p", 0, 0, nullptr);
+        auto q = g.createNode("q", 0, 1, nullptr);
+        auto t = g.createNode("t", 0, 2, nullptr);
+        auto r = g.createNode("r", 0, 3, nullptr);
+        auto s = g.createNode("s", 0, 4, nullptr);
+        g.addEquivalence(p, q);
+        g.addEquivalence(q, t);
+        g.addEquivalence(r, s);
+        g.computeLayout();
+        auto order = [&] {
+            std::string names;
+            for (const auto& n : g.getLayerData(0).nodes) names += n->getName();
+            return names;
+        };
+        ASSERT_EQ(order(), "pqtrs");
+
+        // Between p and q: past the boxes next to the chain, so it moves as a whole.
+        g.relocateNodeInLayer(r, (g.getX(p) + g.getX(q)) / 2.0);
+
+        EXPECT_EQ(order(), "rspqt");
+        EXPECT_EQ(layeringProblems(g), "");
+    }
+
     // ── Reachability ──────────────────────────────────────────────────────────
 
     // A ladder of 2 boxes per layer, each joined to both boxes of the next:
@@ -543,6 +621,43 @@ namespace hypergraph_logic::edit_consistency_tests {
         EXPECT_ANY_THROW(GraphicalHypergraph::fromJSON(j));
     }
 
+    // Two lines both joining b to c: removing the connection would leave one of
+    // them drawn with no link behind it. The app never writes this.
+    TEST(SavedDiagram, AConnectionInTwoLinesIsRefused) {
+        nlohmann::json j = jsonOf(laidOutChain());
+        int b = -1, c = -1, next_id = 0;
+        for (const auto& n : j["nodes"]) {
+            if (n.value("name", "") == "b") b = n["id"].get<int>();
+            if (n.value("name", "") == "c") c = n["id"].get<int>();
+        }
+        for (const auto& e : j["edges"]) next_id = std::max(next_id, e["id"].get<int>() + 1);
+        ASSERT_GE(b, 0);
+        ASSERT_GE(c, 0);
+        j["edges"].push_back({ { "id", next_id }, { "layer", 1 }, { "segment", false }, { "origin", nullptr },
+                               { "continuous", true }, { "sources", { b } }, { "targets", { c } } });
+        for (auto& layer : j["layers"]) if (layer["index"] == 1) layer["outgoing_edges"].push_back(next_id);
+        EXPECT_THROW(GraphicalHypergraph::fromJSON(j), std::runtime_error);
+    }
+
+    // A box placed lower than its parents need, in a file from before desired
+    // layers were saved: it is read as placed there, so no edit pulls it up.
+    TEST(SavedDiagram, ABoxPlacedLowerInAnOlderFileStaysThere) {
+        GraphicalHypergraph g("g");
+        auto a = g.createNode("a", 0, 0, nullptr);
+        g.createNode("b", 1, 0, a);
+        auto y = g.createNode("y", 1, 1, nullptr); // a root put on layer 1 by hand
+        g.computeLayout();
+        ASSERT_EQ(y->getLayer(), 1);
+        nlohmann::json j = jsonOf(g);
+        for (auto& n : j["nodes"]) n.erase("desired_layer");
+
+        GraphicalHypergraph read = GraphicalHypergraph::fromJSON(j);
+        for (const auto& n : read.getAllNodes()) {
+            if (n->getName() == "y") EXPECT_EQ(n->getDesiredLayer(), 1);
+            else if (!n->isDummy()) EXPECT_EQ(n->getDesiredLayer(), -1) << n->getName();
+        }
+    }
+
     TEST(SavedDiagram, AnIncompleteDrawingIsLaidOutAgain) {
         GraphicalHypergraph g = laidOutChain();
         nlohmann::json j = jsonOf(g);
@@ -575,12 +690,40 @@ namespace hypergraph_logic::edit_consistency_tests {
         EXPECT_THROW(GraphicalHypergraph::fromJSON(j), std::runtime_error);
     }
 
+    // "0abc" is not read as layer 0: the drawing is not used (and is made again),
+    // while the boxes and connections open.
     TEST(SavedDiagram, ALayerHeightKeyMustBeAllNumber) {
         nlohmann::json j = jsonOf(laidOutChain());
         auto& heights = j["layout"]["layer_layout"];
         heights["0abc"] = heights["0"];
         heights.erase("0");
-        EXPECT_THROW(GraphicalHypergraph::fromJSON(j), std::runtime_error);
+        GraphicalHypergraph read = GraphicalHypergraph::fromJSON(j);
+        EXPECT_TRUE(read.getLayerLayout().empty());
+        EXPECT_EQ(read.getAllNodes().size(), laidOutChain().getAllNodes().size());
+    }
+
+    // Damage only in the drawing (a key missing, a box or line it does not know,
+    // a value of another type) does not keep the diagram from opening: its
+    // drawing is dropped and made again, as an incomplete one is.
+    TEST(SavedDiagram, ADrawingThatCannotBeReadIsLaidOutAgain) {
+        const auto damages = std::vector<std::function<void(nlohmann::json&)>>{
+            [](nlohmann::json& l) { l["node_layout"][0].erase("target_ports"); },
+            [](nlohmann::json& l) { l["node_layout"][0]["node_id"] = 9999; },
+            [](nlohmann::json& l) { l["node_layout"][0]["x"] = "x"; },
+            [](nlohmann::json& l) { l["edge_layout"][0]["edge_id"] = 9999; },
+            [](nlohmann::json& l) { l["layer_layout"]["0"] = nlohmann::json::array(); },
+            [](nlohmann::json& l) { l.erase("edge_layout"); },
+            [](nlohmann::json& l) { l = 7; },
+        };
+        for (size_t k = 0; k < damages.size(); ++k) {
+            nlohmann::json j = jsonOf(laidOutChain());
+            damages[k](j["layout"]);
+            GraphicalHypergraph read("r");
+            ASSERT_NO_THROW(read = GraphicalHypergraph::fromJSON(j)) << "damage " << k;
+            EXPECT_TRUE(read.getNodeLayout().empty()) << "damage " << k;
+            read.computeLayout();
+            EXPECT_EQ(read.getNodeLayout().size(), read.getAllNodes().size()) << "damage " << k;
+        }
     }
 
     // ── A saved drawing must follow the drawing rules ─────────────────────────
@@ -674,20 +817,6 @@ namespace hypergraph_logic::edit_consistency_tests {
         EXPECT_FALSE(keepsItsDrawing(j));
     }
 
-    TEST(SavedDrawing, LayersTooCloseAreLaidOutAgain) {
-        nlohmann::json j = jsonOf(laidOutChain());
-        auto& heights = j["layout"]["layer_layout"];
-        heights["1"] = heights["0"].get<double>() - 1.0;
-        EXPECT_FALSE(keepsItsDrawing(j));
-    }
-
-    TEST(SavedDrawing, BarsTouchingTheBoxesAreLaidOutAgain) {
-        nlohmann::json j = jsonOf(laidOutChain());
-        ASSERT_FALSE(j["layout"]["edge_layout"].empty());
-        for (auto& bar : j["layout"]["edge_layout"]) bar["y"] = bar["y"].get<double>() + 5.0;
-        EXPECT_FALSE(keepsItsDrawing(j));
-    }
-
     TEST(SavedDrawing, AFarAwayBoxIsLaidOutAgain) {
         nlohmann::json j = jsonOf(laidOutPair());
         shift(placeOf(j, "b"), 1e12);
@@ -718,7 +847,10 @@ namespace hypergraph_logic::edit_consistency_tests {
         using GraphicalHypergraph::layoutProblem;
         std::string problem() const { return layoutProblem().value_or(""); }
         std::vector<Port>& targetPorts(const NodePtr& n) { return node_layout_.at(n.get()).target_ports; }
+        std::vector<Port>& sourcePorts(const NodePtr& n) { return node_layout_.at(n.get()).source_ports; }
+        void moveBox(const NodePtr& n, double x) { node_layout_.at(n.get()).x = x; }
         double& barOf(const HyperedgePtr& e) { return edge_layout_.at(e.get()); }
+        double& heightOf(int layer) { return layer_layout_.at(layer); }
         bool fileOpensWithoutTheDrawing() const {
             return GraphicalHypergraph::fromJSON(jsonOf(*this)).getNodeLayout().empty();
         }
@@ -744,10 +876,6 @@ namespace hypergraph_logic::edit_consistency_tests {
         auto& ports = g.targetPorts(g.c);
         ASSERT_EQ(ports.size(), 2u);
         const double first = ports[0].x;
-        // Brought very close (but still between where they were, so within the
-        // box): still a drawing that follows the rules.
-        ports[1].x = first + (ports[1].x - first) * 0.01;
-        EXPECT_EQ(g.problem(), "");
         // On top of each other: the two lines would be drawn as one.
         ports[1].x = first;
         EXPECT_EQ(g.problem(), "two ports at the same place");
@@ -769,7 +897,21 @@ namespace hypergraph_logic::edit_consistency_tests {
         // At the same height: drawn as one bar.
         lower = upper;
         EXPECT_EQ(g.problem(), "bars on top of each other in layer gap 0");
-        EXPECT_TRUE(g.fileOpensWithoutTheDrawing());
+        // In a file, the heights are worked out again (see SavedDrawing).
+        EXPECT_FALSE(g.fileOpensWithoutTheDrawing());
+    }
+
+    TEST(DrawingRules, LayersTooCloseAreRefused) {
+        SharedTargets g;
+        g.heightOf(1) = g.heightOf(0) - 1.0;
+        EXPECT_EQ(g.problem(), "layer 1 too close to the one above");
+    }
+
+    TEST(DrawingRules, BarsTouchingTheBoxesAreRefused) {
+        SharedTargets g;
+        g.barOf(g.left) += g.getLayoutSettings().horizontal_sep + 5.0;
+        g.barOf(g.right) += g.getLayoutSettings().horizontal_sep + 5.0;
+        EXPECT_EQ(g.problem(), "bar too close to the boxes in layer gap 0");
     }
 
     // Two lines side by side, {a}->{c,d} and {b}->{e,f}: their bars are far
@@ -811,6 +953,296 @@ namespace hypergraph_logic::edit_consistency_tests {
         ASSERT_GT(right_lo - left_hi, MIN_VERTICAL_SEP); // apart sideways
         EXPECT_EQ(g.barOf(g.left), g.barOf(g.right));
         EXPECT_EQ(g.problem(), "");
+    }
+
+    // ── A saved diagram is a proper layered poset ─────────────────────────────
+
+    static int idOf(const nlohmann::json& j, const std::string& name) {
+        for (const auto& n : j["nodes"]) if (n.value("name", "") == name) return n["id"].get<int>();
+        return -1;
+    }
+    static std::set<std::pair<std::string, std::string>> connectionsOf(const GraphicalHypergraph& g) {
+        std::set<std::pair<std::string, std::string>> out;
+        for (const auto& e : g.getAllHyperedges())
+            if (!e->isSegment())
+                for (const auto& s : e->getSources())
+                    for (const auto& t : e->getTargets()) out.emplace(s->getName(), t->getName());
+        return out;
+    }
+
+    // a -> b -> c with a -> c as well, which the path through b implies. Versions
+    // 1.0.0 and 1.0.1 could save one. It is taken out on reading: nothing is lost,
+    // and the graph is a partial order's diagram again.
+    TEST(SavedDiagram, AnImpliedConnectionIsTakenOut) {
+        // a -> c is long: it needs a dummy in b's layer. A file with it is made
+        // from the diagram where a and c are only joined that way, plus a -> b -> c.
+        GraphicalHypergraph g("g");
+        auto a = g.createNode("a", 0, 0, nullptr);
+        auto b = g.createNode("b", 1, 0, nullptr);
+        auto c = g.createNode("c", 2, 0, nullptr);
+        auto d = g.createNode("d", 2, 1, nullptr);
+        g.addConnection(a, c);
+        g.addTargetToEdge(g.getAllHyperedges().front()->isSegment() ? g.getAllHyperedges().front()->getOrigin().lock()
+                                                                    : g.getAllHyperedges().front(), d);
+        g.computeLayout();
+        nlohmann::json j = jsonOf(g);
+        ASSERT_EQ(b->getLayer(), 1);
+        int next_id = 0;
+        for (const auto& e : j["edges"]) next_id = std::max(next_id, e["id"].get<int>() + 1);
+        for (const auto& [from, to, layer] : { std::tuple{ "a", "b", 0 }, std::tuple{ "b", "c", 1 } }) {
+            j["edges"].push_back({ { "id", next_id }, { "layer", layer }, { "segment", false }, { "origin", nullptr },
+                                   { "continuous", true }, { "sources", { idOf(j, from) } }, { "targets", { idOf(j, to) } } });
+            for (auto& l : j["layers"]) if (l["index"] == layer) l["outgoing_edges"].push_back(next_id);
+            ++next_id;
+        }
+
+        const GraphicalHypergraph read = GraphicalHypergraph::fromJSON(j);
+        using Pairs = std::set<std::pair<std::string, std::string>>;
+        EXPECT_EQ(connectionsOf(read), (Pairs{ { "a", "b" }, { "b", "c" }, { "a", "d" } }));
+        for (const auto& n : read.getAllNodes())
+            if (!n->isDummy()) EXPECT_EQ(n->getLayer(), n->getName() == "a" ? 0 : n->getName() == "b" ? 1 : 2) << n->getName();
+        // What was read is well formed, and reads back the same.
+        GraphicalHypergraph again = read.clone();
+        again.computeLayout();
+        EXPECT_EQ(connectionsOf(GraphicalHypergraph::fromJSON(jsonOf(again))), connectionsOf(read));
+    }
+
+    // The boxes of a joint diagram keep the diagrams they came from when a
+    // connection (and its dummies) is taken out on reading.
+    TEST(SavedDiagram, TakingOutAConnectionKeepsWhereTheJointsBoxesCameFrom) {
+        nlohmann::json j;
+        {
+            const auto joint = JointGraphicalHypergraph::create("joint");
+            GraphicalHypergraph one("one"), two("two");
+            auto a = one.createNode("a", 0, 0, nullptr);
+            auto b = one.createNode("b", 1, 0, a);
+            auto c = one.createNode("c", 2, 0, b);
+            auto x = one.createNode("x", 0, 1, nullptr);
+            one.addConnection(x, c); // long: a dummy among the boxes
+            two.createNode("p", 0, 0, nullptr);
+            one.computeLayout();
+            two.computeLayout();
+            joint->addHypergraph(one, 0.0);
+            joint->addHypergraph(two, 900.0);
+            joint->toJSON(j);
+        }
+        // a -> c, through the layers x's line already has a dummy in.
+        for (auto& e : j["edges"]) {
+            const int x = idOf(j, "x"), a = idOf(j, "a");
+            const auto sources = e["sources"].get<std::vector<int>>();
+            if (std::find(sources.begin(), sources.end(), x) != sources.end()) e["sources"].push_back(a);
+        }
+        const auto joint = JointGraphicalHypergraph::fromJSON(j);
+        std::string p_from, x_from;
+        for (const auto& n : joint->getAllNodes()) {
+            if (n->isDummy()) continue;
+            const auto from = joint->graphsOf(n.get());
+            ASSERT_EQ(from.size(), 1u) << n->getName();
+            if (n->getName() == "p") p_from = *from.begin();
+            if (n->getName() == "x") x_from = *from.begin();
+        }
+        for (const auto& n : joint->getAllNodes())
+            if (!n->isDummy() && n->getName() != "p") EXPECT_EQ(*joint->graphsOf(n.get()).begin(), x_from) << n->getName();
+        EXPECT_NE(p_from, x_from);
+        EXPECT_FALSE(connectionsOf(*joint).count({ "a", "c" }));
+        EXPECT_TRUE(connectionsOf(*joint).count({ "x", "c" }));
+    }
+
+    // A long line is one segment per layer gap, through one dummy per layer:
+    // with a segment missing one of its boxes, that box's line was not drawn.
+    TEST(SavedDiagram, ALongLineMustReachEveryBoxOfIts) {
+        GraphicalHypergraph g("g");
+        auto a = g.createNode("a", 0, 0, nullptr);
+        auto b = g.createNode("b", 1, 0, a);
+        auto c = g.createNode("c", 2, 0, b);
+        auto d = g.createNode("d", 2, 1, b);
+        auto x = g.createNode("x", 0, 1, nullptr);
+        HyperedgePtr line = g.addConnection(x, c);
+        g.addTargetToEdge(line, d);
+        g.computeLayout();
+        const nlohmann::json whole = jsonOf(g);
+        ASSERT_NO_THROW(GraphicalHypergraph::fromJSON(whole));
+        nlohmann::json j = whole;
+        const int id = idOf(j, "d");
+        int cut = 0;
+        for (auto& e : j["edges"]) {
+            if (!e["segment"].get<bool>()) continue;
+            auto targets = e["targets"].get<std::vector<int>>();
+            const auto at = std::find(targets.begin(), targets.end(), id);
+            if (at == targets.end() || targets.size() < 2) continue;
+            targets.erase(at);
+            e["targets"] = targets;
+            ++cut;
+        }
+        ASSERT_EQ(cut, 1);
+        EXPECT_THROW(GraphicalHypergraph::fromJSON(j), std::runtime_error);
+    }
+
+    // ── The drawing's spaces ──────────────────────────────────────────────────
+
+    TEST(DrawingRules, PortsCrowdedTogetherAreRefused) {
+        SharedTargets g;
+        auto& ports = g.targetPorts(g.c);
+        ASSERT_EQ(ports.size(), 2u);
+        const double even = g.c->getWidth() / 3.0;
+        ports[1].x = ports[0].x + even / 2.0; // half the even spacing: as the layout may leave them
+        EXPECT_EQ(g.problem(), "");
+        ports[1].x = ports[0].x + even / 50.0;
+        EXPECT_EQ(g.problem(), "ports too close together");
+        EXPECT_TRUE(g.fileOpensWithoutTheDrawing());
+    }
+
+    TEST(DrawingRules, APortAtTheCornerOfItsBoxIsRefused) {
+        SharedTargets g;
+        auto& ports = g.targetPorts(g.c);
+        const double corner = g.getNodeLayout().at(g.c.get()).x - g.c->getWidth() / 2.0;
+        (ports[0].x < ports[1].x ? ports[0] : ports[1]).x = corner + 0.1;
+        EXPECT_EQ(g.problem(), "port at the corner of its box");
+        EXPECT_TRUE(g.fileOpensWithoutTheDrawing());
+    }
+
+    // {a}->{c,d} and {b}->{e,f}, side by side: b's line, moved so that it comes
+    // down where a's goes down to d, would be drawn on top of it.
+    TEST(DrawingRules, TwoLinesOnOneVerticalAreRefused) {
+        SharedTargets g;
+        // The line whose bar is lower comes down from its box through the
+        // height at which the other's goes down to c and d.
+        const bool left_lower = g.barOf(g.left) < g.barOf(g.right);
+        const NodePtr from = left_lower ? g.a : g.b;
+        const HyperedgePtr other = left_lower ? g.right : g.left;
+        double& source = g.sourcePorts(from).front().x;
+        for (const auto& target : { g.c, g.d })
+            for (const auto& port : g.targetPorts(target)) {
+                if (port.edge != other.get()) continue;
+                g.moveBox(from, port.x);
+                source = port.x;
+                if (g.problem() == "boxes of layer 0 out of order or too close") continue; // not this one
+                EXPECT_EQ(g.problem(), "two lines on top of each other in layer gap 0");
+                return;
+            }
+        FAIL() << "the box could not be put there";
+    }
+
+    // Many boxes joined to many others by lines of their own: there is no room
+    // for the usual spaces, and port assignment draws what it can. That drawing
+    // is the app's: it is kept, or it would be made again at every opening.
+    TEST(DrawingRules, ACrowdedDrawingTheAppMadeIsKept) {
+        for (int k : { 7, 8, 9 }) {
+            GraphicalHypergraph g("g");
+            std::vector<NodePtr> top, low;
+            for (int i = 0; i < k; ++i) top.push_back(g.createNode("t" + std::to_string(i), 0, -1, nullptr));
+            for (int i = 0; i < k; ++i) low.push_back(g.createNode("l" + std::to_string(i), 1, -1, top[i]));
+            for (int i = 0; i < k; i += k == 7 ? 1 : 2)
+                for (int l = 0; l < k; ++l) if (l != i) g.addConnection(top[i], low[l]);
+            g.computeLayout();
+            EXPECT_TRUE(keepsItsDrawing(jsonOf(g))) << k;
+        }
+    }
+
+    // A box is drawn as wide as its lines need: spread evenly, the ports of a side
+    // stay MIN_EVEN_PORT_SPACING apart. The size the user chose is kept, and comes
+    // back when the lines go.
+    TEST(DrawingRules, ABoxIsAsWideAsItsLinesNeed) {
+        for (const auto shape : { NodeShape::Rectangle, NodeShape::Circle, NodeShape::Rhombus }) {
+            GraphicalHypergraph g("g");
+            NodeAttributes chosen("hub");
+            chosen.shape = shape;
+            chosen.width = 60.0;
+            const NodePtr hub = g.createNode(chosen, 0, -1, nullptr);
+            std::vector<NodePtr> low;
+            for (int i = 0; i < 30; ++i) low.push_back(g.createNode("l" + std::to_string(i), 1, -1, hub));
+            g.computeLayout();
+            ASSERT_EQ(g.getNodeLayout().at(hub.get()).source_ports.size(), 30u);
+            EXPECT_DOUBLE_EQ(hub->getWidth(), MIN_EVEN_PORT_SPACING * 31);
+            EXPECT_EQ(hub->getAttributes().width, 60.0);
+            EXPECT_DOUBLE_EQ(low[0]->getWidth(), NODE_WIDTH);
+            EXPECT_TRUE(keepsItsDrawing(jsonOf(g)));
+
+            const GraphicalHypergraph copy = g.clone();
+            EXPECT_DOUBLE_EQ(copy.getAllNodes().front()->getWidth(), hub->getWidth());
+            const GraphicalHypergraph read = GraphicalHypergraph::fromJSON(jsonOf(g));
+            EXPECT_DOUBLE_EQ(read.getAllNodes().front()->getWidth(), hub->getWidth());
+
+            for (int i = 5; i < 30; ++i) g.removeNode(low[i]);
+            g.computeLayout();
+            EXPECT_DOUBLE_EQ(hub->getWidth(), 60.0);
+        }
+    }
+
+    // However crowded, two lines never leave or reach a box closer than
+    // MIN_PORT_SPACING, with the optimiser or without it.
+    TEST(DrawingRules, PortsStayApartInCrowdedDrawings) {
+        for (const bool mip : { true, false }) {
+            port_assignment_mip::setEnabled(mip);
+            for (const auto& [k, every] : { std::pair{ 9, 3 }, { 12, 2 }, { 15, 3 }, { 21, 2 } }) {
+                GraphicalHypergraph g("g");
+                std::vector<NodePtr> top, low;
+                for (int i = 0; i < k; ++i) top.push_back(g.createNode("t" + std::to_string(i), 0, -1, nullptr));
+                for (int i = 0; i < k; ++i) low.push_back(g.createNode("l" + std::to_string(i), 1, -1, top[i]));
+                for (int i = 0; i < k; i += every)
+                    for (int l = 0; l < k; ++l) if (l != i) g.addConnection(top[i], low[l]);
+                g.computeLayout({}, SolveBudget::quick());
+                double least = MIN_PORT_SPACING;
+                for (const auto& [n, layout] : g.getNodeLayout()) {
+                    if (n->isDummy()) continue;
+                    for (const auto* ports : { &layout.source_ports, &layout.target_ports })
+                        for (size_t i = 1; i < ports->size(); ++i)
+                            least = std::min(least, (*ports)[i].x - (*ports)[i - 1].x);
+                }
+                EXPECT_GE(least, MIN_PORT_SPACING - 1e-6) << k << " boxes, one in " << every << (mip ? "" : ", greedy");
+                EXPECT_TRUE(keepsItsDrawing(jsonOf(g))) << k;
+            }
+        }
+        port_assignment_mip::setEnabled(true);
+    }
+
+    // A dummy's line keeps clear of the boxes beside it.
+    class LineBesideABox : public GraphicalHypergraph {
+    public:
+        LineBesideABox() : GraphicalHypergraph("g") {
+            a = createNode("a", 0, 0, nullptr);
+            b = createNode("b", 1, 0, a);
+            c = createNode("c", 2, 0, b);
+            x = createNode("x", 0, 1, nullptr);
+            addConnection(x, c);
+            computeLayout();
+            for (const auto& n : getAllNodes()) if (n->isDummy()) dummy = n;
+        }
+        std::string problem() const { return layoutProblem().value_or(""); }
+        NodeLayout& at(const NodePtr& n) { return node_layout_.at(n.get()); }
+        NodePtr a, b, c, x, dummy;
+    };
+
+    TEST(DrawingRules, ALineThroughTheNextBoxIsRefused) {
+        LineBesideABox g;
+        ASSERT_TRUE(g.dummy);
+        ASSERT_EQ(g.problem(), "");
+        const double b = g.at(g.b).x;
+        for (auto* ports : { &g.at(g.dummy).source_ports, &g.at(g.dummy).target_ports })
+            for (auto& port : *ports) port.x = b; // the bend point stays; its line goes through b
+        EXPECT_EQ(g.problem(), "line too close to a box in layer 1");
+        EXPECT_TRUE(GraphicalHypergraph::fromJSON(jsonOf(g)).getNodeLayout().empty());
+    }
+
+    // The heights follow from where the boxes and ports are across: they are
+    // worked out on reading, so a file with others (an older version spaced the
+    // bars differently) opens with its drawing, at the right heights.
+    TEST(SavedDrawing, TheHeightsAreWorkedOutOnReading) {
+        const nlohmann::json whole = jsonOf(laidOutChain());
+        const auto damages = std::vector<std::function<void(nlohmann::json&)>>{
+            [](nlohmann::json& l) { for (auto& bar : l["edge_layout"]) bar["y"] = bar["y"].get<double>() + 5.0; },
+            [](nlohmann::json& l) { l["layer_layout"]["1"] = l["layer_layout"]["0"]; },
+            [](nlohmann::json& l) { l["layer_layout"]["2"] = l["layer_layout"]["2"].get<double>() - 40.0; },
+            [](nlohmann::json& l) { l["edge_layout"].erase(0); },
+            [](nlohmann::json& l) { l["layer_layout"].erase("1"); },
+        };
+        for (size_t i = 0; i < damages.size(); ++i) {
+            nlohmann::json j = whole;
+            damages[i](j["layout"]);
+            const GraphicalHypergraph read = GraphicalHypergraph::fromJSON(j);
+            EXPECT_FALSE(read.getNodeLayout().empty()) << i;
+            EXPECT_EQ(jsonOf(read)["layout"].dump(), whole["layout"].dump()) << i;
+        }
     }
 
     // ── saveLayout / restoreLayout ────────────────────────────────────────────

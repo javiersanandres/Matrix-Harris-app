@@ -8,6 +8,7 @@
 #include "Translation.h"
 #include "ViewOverlays.h"
 
+#include <QDeadlineTimer>
 #include <QMainWindow>
 #include <QAction>
 #include <QActionGroup>
@@ -95,8 +96,15 @@ namespace ui {
 
         // An update is about to be installed: asks about unsaved changes as when
         // closing, and if the user goes on, the window will close without asking
-        // again. False if the user cancelled.
+        // again. False if the user cancelled, or if a dialog or menu is open.
         bool prepareToCloseForUpdate();
+
+        // Windows (or the desktop) is logging off, restarting or shutting down
+        // and asks whether it may: asks about unsaved changes as when closing.
+        // False keeps the session (the system then says which app is waiting
+        // and lets the user go on anyway): the user cancelled, or a dialog is
+        // open over unsaved changes, or the project is being worked on.
+        bool mayEndSession();
 
         // ── Language ──────────────────────────────────────────────────────────
         // Puts the app in that language and saves the choice. The window's
@@ -192,6 +200,16 @@ namespace ui {
         // The scene on screen (regular or joint), or nullptr.
         DiagramScene* activeScene() const;
 
+        // Does the removal of a block still fading out, in every scene: an
+        // undo, a redo or a project step must come after it, not drop it.
+        void finishPendingRemovals();
+
+        // Makes the changes still under way: those removals, and the name being
+        // typed in a tab. For what reads the project as a whole (saving,
+        // exporting, copying a diagram, asking whether to save): its shortcut
+        // leaves the name's field open.
+        void finishPendingEdits();
+
         // ── Scene management ──────────────────────────────────────────────────────
         // Create and register a new DiagramScene for the regular editor at index.
         DiagramScene* createSceneForEditor(int index);
@@ -257,6 +275,8 @@ namespace ui {
 
         // ── Introductory tour ─────────────────────────────────────────────────────
         void runTutorial(bool first_run);
+        // The first run's tour, once no dialog or menu is open.
+        void startTutorialWhenFree();
         // The tour on the example project, already open; own_file is the
         // user's project, which comes back when it ends.
         struct Tour {
@@ -282,6 +302,9 @@ namespace ui {
         QRect tutorialTarget(tutorial::Target target) const;
         bool tutorial_running_ = false;
         bool closing_for_update_ = false; // see prepareToCloseForUpdate
+        // Until when "No guardar" at the end of the session also answers for the
+        // close that follows it; any change to the project takes it back.
+        QDeadlineTimer session_answered_{ 0 };
         bool replaced_ = false;           // see switchLanguage
         QAction* action_actualizaciones_ = nullptr;
         std::function<void()> update_checker_;
@@ -348,7 +371,10 @@ namespace ui {
         QAction* action_menu_fast_ = nullptr;
         QAction* action_menu_slow_ = nullptr;
         QAction* action_panel_;
+        QAction* action_barra_estado_;
         QAction* action_pantalla_completa_;
+        // How the window was before the full screen. The app starts maximised.
+        bool maximised_before_ = true;
     };
 
 } // namespace ui

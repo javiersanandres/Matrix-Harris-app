@@ -69,7 +69,7 @@ namespace ui {
         const double head_angle = -(start + span);
         QConicalGradient gradient(ring.center(), head_angle);
         QColor tail_colour = style::palette::accent;
-        tail_colour.setAlphaF(0.55);
+        tail_colour.setAlphaF(0.55f);
         gradient.setColorAt(0.0, style::palette::violet);
         gradient.setColorAt(std::min(span / 360.0, 1.0), tail_colour);
         gradient.setColorAt(1.0, tail_colour);

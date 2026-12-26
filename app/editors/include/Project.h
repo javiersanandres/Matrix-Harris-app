@@ -4,8 +4,10 @@
 #include "JointHypergraphEditor.h"
 #include "ProjectSettings.h"
 
+#include <cstdint>
 #include <deque>
 #include <filesystem>
+#include <optional>
 #include <string>
 #include <vector>
 #include <memory>
@@ -210,7 +212,7 @@ namespace app_logic {
 		// Updates file_path_ and resets the unsaved-changes flag.
 		// Throws std::runtime_error if the file cannot be written.
 		//
-		// The whole text is made first and written to "<path>.tmp" beside the
+		// The whole text is made first and written to a temporary file beside the
 		// file, which then replaces it: a save that fails at any point (a full
 		// disk, a read-only file) leaves the previous file as it was.
 		//
@@ -230,6 +232,16 @@ namespace app_logic {
 		// example). Nothing else changes.
 		//
 		void detachFromFile();
+
+		// ── fileChangedElsewhere ──────────────────────────────────────────────────
+		//
+		// Whether the project's file no longer holds what this project last read
+		// from it or wrote to it: another window, or another computer sharing the
+		// folder, has saved it since, and save() would lose that. False if there
+		// is no file, or it is gone or cannot be read (nothing to lose). It is
+		// the content that counts, not the file's date. Reads the file.
+		//
+		bool fileChangedElsewhere() const;
 
 		// ── load ──────────────────────────────────────────────────────────────────
 		//
@@ -372,6 +384,7 @@ namespace app_logic {
 
 		std::string name_;
 		std::filesystem::path file_path_;
+		std::optional<std::uint64_t> file_mark_; // the file's content when last read or written (see fileChangedElsewhere)
 		int active_index_ = 0;
 		bool unsaved_changes_ = false; // changes outside every history
 

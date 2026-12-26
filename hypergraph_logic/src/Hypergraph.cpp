@@ -783,7 +783,12 @@ namespace hypergraph_logic {
 			}
 		}
 
-		if (affected_edges.empty() && parentIsInAncestors(targets, source)) {
+		// The targets it already reaches directly are only regrouped; any other one it
+		// already reaches (through other boxes) would be a redundant connection.
+		std::vector<NodePtr> new_targets;
+		for (const auto& t : targets)
+			if (!already_linked_targets.count(t.get())) new_targets.push_back(t);
+		if (parentIsInAncestors(new_targets, source)) {
 			throw std::logic_error(text(LogicText::tr("Esta conexión ya existe en el esquema.")));
 		}
 
@@ -938,7 +943,12 @@ namespace hypergraph_logic {
 			}
 		}
 
-		if (affected_edges.empty() && childIsInDescendants(sources, target)) {
+		// The sources that already reach it directly are only regrouped; any other one
+		// that already reaches it (through other boxes) would be a redundant connection.
+		std::vector<NodePtr> new_sources;
+		for (const auto& s : sources)
+			if (!already_linked_sources.count(s.get())) new_sources.push_back(s);
+		if (childIsInDescendants(new_sources, target)) {
 			throw std::logic_error(text(LogicText::tr("Esta conexión ya existe en el esquema.")));
 		}
 
@@ -2721,9 +2731,11 @@ namespace hypergraph_logic {
 		if (edge->containsSource(source) || edge->containsTarget(source)) return false;
 
 		const auto targets = edge->getTargets();
-		bool linked = false;
-		for (const auto& t : targets) linked = linked || isDirectParent(source, t);
-		if (!linked && parentIsInAncestors(targets, source)) return false; // Already implied.
+		// Targets it already reaches directly are only regrouped; the others must not be implied.
+		std::vector<NodePtr> new_targets;
+		for (const auto& t : targets)
+			if (!isDirectParent(source, t)) new_targets.push_back(t);
+		if (parentIsInAncestors(new_targets, source)) return false; // Already implied.
 
 		for (const auto& t : targets)
 			if (classReaches(t.get(), source.get())) return false; // Would close a cycle.
@@ -2735,9 +2747,11 @@ namespace hypergraph_logic {
 		if (edge->containsSource(target) || edge->containsTarget(target)) return false;
 
 		const auto sources = edge->getSources();
-		bool linked = false;
-		for (const auto& s : sources) linked = linked || isDirectParent(s, target);
-		if (!linked && childIsInDescendants(sources, target)) return false; // Already implied.
+		// Sources that already reach it directly are only regrouped; the others must not be implied.
+		std::vector<NodePtr> new_sources;
+		for (const auto& s : sources)
+			if (!isDirectParent(s, target)) new_sources.push_back(s);
+		if (childIsInDescendants(new_sources, target)) return false; // Already implied.
 
 		for (const auto& s : sources)
 			if (classReaches(target.get(), s.get())) return false; // Would close a cycle.

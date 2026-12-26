@@ -1,15 +1,21 @@
 #include "UiStyle.h"
+#include "Text.h"
+#include "Translation.h"
 
 #include <QHBoxLayout>
 #include <QIconEngine>
 #include <QLabel>
+#include <QApplication>
 #include <QMenu>
 #include <QPainter>
 #include <QPainterPath>
+#include <QPointer>
+#include <QProxyStyle>
 #include <QVBoxLayout>
 #include <QWidgetAction>
 
 #include <algorithm>
+#include <limits>
 
 namespace ui::style {
 
@@ -580,10 +586,35 @@ QMenu QLabel#menuSubtitle { color: #8A90A2; font-size: 8pt; }
         return QIcon(new PaintedIconEngine(which));
     }
 
+    namespace {
+        // The Windows style lays a menu taller than the screen out in columns,
+        // side by side, and past about 150 entries (a box with that many
+        // connections in "Conexiones hipotéticas") the columns run off the
+        // screen. Scrolling, a long menu is one column with arrows at its ends.
+        class ScrollingMenuStyle : public QProxyStyle {
+        public:
+            int styleHint(StyleHint hint, const QStyleOption* option, const QWidget* widget,
+                QStyleHintReturn* returned) const override {
+                if (hint == SH_Menu_Scrollable) return 1;
+                return QProxyStyle::styleHint(hint, option, widget, returned);
+            }
+        };
+
+        QStyle* scrollingMenuStyle() {
+            static QPointer<QStyle> style;
+            if (!style) {
+                style = new ScrollingMenuStyle;
+                style->setParent(qApp); // goes with the application
+            }
+            return style;
+        }
+    }
+
     void styleMenu(QMenu* menu) {
         // Frameless + translucent so the rounded corners show the window behind.
         menu->setWindowFlags(menu->windowFlags() | Qt::FramelessWindowHint | Qt::NoDropShadowWindowHint);
         menu->setAttribute(Qt::WA_TranslucentBackground);
+        menu->setStyle(scrollingMenuStyle());
         menu->setStyleSheet(menuStyleSheet());
     }
 
@@ -609,12 +640,16 @@ QMenu QLabel#menuSubtitle { color: #8A90A2; font-size: 8pt; }
         texts->setSpacing(0);
         auto* t = new QLabel(title, host);
         t->setObjectName("menuTitle");
+        // The title and subtitle can be names (a box's, a connection's ends):
+        // shown as typed, never as HTML.
+        t->setTextFormat(Qt::PlainText);
         t->setMaximumWidth(240);
-        t->setText(t->fontMetrics().elidedText(title, Qt::ElideRight, 240));
+        t->setText(styledMetrics(t).elidedText(title, Qt::ElideRight, 240));
         texts->addWidget(t);
         if (!subtitle.isEmpty()) {
             auto* s = new QLabel(subtitle, host);
             s->setObjectName("menuSubtitle");
+            s->setTextFormat(Qt::PlainText);
             texts->addWidget(s);
         }
         row->addLayout(texts, 1);
@@ -639,6 +674,43 @@ QMenu QLabel#menuSubtitle { color: #8A90A2; font-size: 8pt; }
             static_cast<float>(a.greenF() + (b.greenF() - a.greenF()) * t),
             static_cast<float>(a.blueF() + (b.blueF() - a.blueF()) * t),
             static_cast<float>(a.alphaF() + (b.alphaF() - a.alphaF()) * t));
+    }
+
+    QString shownName(const QString& name, int max) {
+        return QString::fromStdString(hypergraph_logic::shownName(name.toStdString(),
+            static_cast<std::size_t>(std::max(max, 1))));
+    }
+
+    QString fittedName(const QFontMetrics& font, const QString& name, int width) {
+        return font.elidedText(shownName(name, SHOWN_NAME_IN_TIP), Qt::ElideRight, width);
+    }
+
+    QFontMetrics styledMetrics(const QWidget* widget) {
+        widget->ensurePolished();
+        return widget->fontMetrics();
+    }
+
+    QString shownPath(const QString& path, int max) {
+        max = std::max(max, 3);
+        const QString one_line = shownName(path, std::numeric_limits<int>::max()); // only its line breaks go
+        const QList<uint> characters = one_line.toUcs4();
+        if (characters.size() <= max) return one_line;
+        const qsizetype tail = (max - 1) * 2 / 3; // the file's own name matters most
+        const qsizetype head = max - 1 - tail;
+        const auto* data = reinterpret_cast<const char32_t*>(characters.constData());
+        return QString::fromUcs4(data, head) + QChar(0x2026)
+            + QString::fromUcs4(data + characters.size() - tail, tail);
+    }
+
+    QString shownList(const QStringList& names, bool quoted, int max_items) {
+        max_items = std::max(max_items, 1);
+        QStringList shown;
+        for (qsizetype i = 0; i < names.size() && i < max_items; ++i)
+            shown << (quoted ? Tr::tr("«%1»").arg(shownName(names[i])) : shownName(names[i]));
+        QString out = shown.join(QStringLiteral(", "));
+        if (names.size() > max_items)
+            out = Tr::tr("%1 y %2 más").arg(out, QString::number(names.size() - max_items));
+        return out;
     }
 
 } // namespace ui::style

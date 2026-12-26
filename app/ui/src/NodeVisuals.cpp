@@ -45,6 +45,21 @@ namespace ui::node_visuals {
             return y;
         }
 
+        // A label longer than this is cut, with "…": no box shows more (it would
+        // take pages of scrolling), and laying out a very long word is slow
+        // enough to freeze the window (100,000 letters took over a minute to
+        // open and draw). The name itself is kept whole.
+        constexpr qsizetype MAX_LABEL_CHARS = 2000;
+
+        QString labelText(const std::string& name) {
+            QString text = QString::fromStdString(name);
+            if (text.size() <= MAX_LABEL_CHARS) return text;
+            qsizetype cut = MAX_LABEL_CHARS;
+            if (text.at(cut - 1).isHighSurrogate()) --cut; // not half a character
+            text.truncate(cut);
+            return text + QChar(0x2026);
+        }
+
     } // namespace
 
     // ============================================================================
@@ -157,9 +172,44 @@ namespace ui::node_visuals {
     double maxLabelScroll(const NodeAttributes& attributes, const QRectF& box, const BoxSizes* sizes) {
         const QRectF area = labelRect(attributes, box, sizes);
         if (area.width() <= 0.0 || area.height() <= 0.0) return 0.0;
-        QTextLayout layout(QString::fromStdString(attributes.name), labelFont(attributes));
+        QTextLayout layout(labelText(attributes.name), labelFont(attributes));
         const double content = layoutLabel(layout, area.width());
         return std::max(0.0, content - area.height());
+    }
+
+    LabelOverflow labelOverflow(const NodeAttributes& attributes, const QRectF& box, const BoxSizes* sizes) {
+        LabelOverflow out;
+        out.area = labelRect(attributes, box, sizes);
+        const QString text = labelText(attributes.name);
+        if (text.isEmpty() || out.area.width() <= 0.0 || out.area.height() <= 0.0) return out;
+        QTextLayout layout(text, labelFont(attributes));
+        out.content = layoutLabel(layout, out.area.width());
+        out.max_scroll = std::max(0.0, out.content - out.area.height());
+        return out;
+    }
+
+    LabelScrollBar labelScrollBar(const LabelOverflow& overflow, double scroll) {
+        const QRectF& area = overflow.area;
+        LabelScrollBar bar;
+        bar.track = QRectF(area.right() + 1.5, area.top(), 3.0, area.height());
+        if (overflow.max_scroll <= 0.0 || overflow.content <= 0.0) {
+            bar.thumb = bar.track;
+            return bar;
+        }
+        const double track_h = area.height();
+        const double thumb_h = std::min(track_h, std::max(6.0, track_h * area.height() / overflow.content));
+        const double at = std::clamp(scroll, 0.0, overflow.max_scroll) / overflow.max_scroll;
+        bar.thumb = QRectF(bar.track.left(), area.top() + (track_h - thumb_h) * at, bar.track.width(), thumb_h);
+        return bar;
+    }
+
+    double labelScrollForThumb(const LabelOverflow& overflow, double thumb_top) {
+        if (overflow.max_scroll <= 0.0) return 0.0;
+        const LabelScrollBar bar = labelScrollBar(overflow, 0.0);
+        const double room = bar.track.height() - bar.thumb.height(); // how far the thumb travels
+        if (room <= 0.0) return 0.0;
+        const double at = std::clamp((thumb_top - bar.track.top()) / room, 0.0, 1.0);
+        return at * overflow.max_scroll;
     }
 
     // ============================================================================
@@ -209,7 +259,7 @@ namespace ui::node_visuals {
 
         // ── Label (wrapped, clipped to its area, scrollable) ─────────────────────
         const QRectF area = labelRect(attributes, box, options.sizes);
-        const QString text = QString::fromStdString(attributes.name);
+        const QString text = labelText(attributes.name);
         if (!text.isEmpty() && area.width() > 0.0 && area.height() > 0.0) {
             QTextLayout layout(text, labelFont(attributes));
             const double content = layoutLabel(layout, area.width());
@@ -227,15 +277,27 @@ namespace ui::node_visuals {
             painter->restore();
 
             if (max_scroll > 0.0 && options.show_scroll_indicator) {
-                // Slim scroll indicator along the label area's right edge.
-                const double track_h = area.height();
-                const double thumb_h = std::max(6.0, track_h * area.height() / content);
-                const double thumb_y = area.top() + (track_h - thumb_h) * (scroll / max_scroll);
+                // Slim scroll bar along the label area's right edge; on it (or
+                // dragging it) wider, over a faint track, so it reads as grabbable.
+                const LabelOverflow overflow{ area, content, max_scroll };
+                const LabelScrollBar bar = labelScrollBar(overflow, scroll);
                 QColor thumb = text_colour;
-                thumb.setAlpha(140);
                 painter->setPen(Qt::NoPen);
-                painter->setBrush(thumb);
-                painter->drawRoundedRect(QRectF(area.right() + 1.5, thumb_y, 3.0, thumb_h), 1.5, 1.5);
+                if (options.scroll_bar_active) {
+                    const double grow = 2.0; // to the left: the box's edge stays clear
+                    QColor track = text_colour;
+                    track.setAlpha(40);
+                    painter->setBrush(track);
+                    painter->drawRoundedRect(bar.track.adjusted(-grow, 0.0, 0.0, 0.0), 2.5, 2.5);
+                    thumb.setAlpha(210);
+                    painter->setBrush(thumb);
+                    painter->drawRoundedRect(bar.thumb.adjusted(-grow, 0.0, 0.0, 0.0), 2.5, 2.5);
+                }
+                else {
+                    thumb.setAlpha(140);
+                    painter->setBrush(thumb);
+                    painter->drawRoundedRect(bar.thumb, 1.5, 1.5);
+                }
             }
         }
 

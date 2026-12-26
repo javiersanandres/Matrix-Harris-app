@@ -6,6 +6,7 @@
 #include <QIcon>
 #include <QPointer>
 #include <QSettings>
+#include <QStyleHints>
 #include <string>
 
 int main(int argc, char* argv[]) {
@@ -17,6 +18,10 @@ int main(int argc, char* argv[]) {
     // Title bar and taskbar of every window: the executable's own icon, with
     // all its sizes (read by Qt's ico plugin).
     app.setWindowIcon(QIcon(QStringLiteral(":/app/app.ico")));
+
+    // The app is drawn in light colours, also on a Windows in dark mode: what
+    // it leaves to the system (title bars, tooltips, the colour picker) too.
+    app.styleHints()->setColorScheme(Qt::ColorScheme::Light);
 
     // The language chosen last; before any choice, the system's (Spanish for
     // Spanish and close languages, English otherwise). Also Qt's own dialogs

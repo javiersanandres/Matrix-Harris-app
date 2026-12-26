@@ -1,6 +1,7 @@
 #include "NodeDialogs.h"
 #include "Translation.h"
 #include "NodeEditorWidgets.h"
+#include "UiStyle.h"
 
 #include <QFrame>
 #include <QGuiApplication>
@@ -196,7 +197,7 @@ namespace ui {
             create ? DialogBanner::Glyph::Create : DialogBanner::Glyph::Edit,
             create ? Tr::tr("Nueva caja") : Tr::tr("Propiedades de la caja"),
             create ? Tr::tr("Dale un nombre y un aspecto a tu nueva caja")
-                   : Tr::tr("Modifica cualquier atributo de «%1»").arg(QString::fromStdString(initial.name)),
+                   : Tr::tr("Modifica cualquier atributo de «%1»").arg(style::shownName(QString::fromStdString(initial.name))),
             this);
 
         form_ = new NodeAttributesForm(initial, recent_colours, this);
@@ -231,8 +232,8 @@ namespace ui {
     {
         setWindowTitle(Tr::tr("Fusionar cajas"));
 
-        const QString first_title = Tr::tr("«%1»").arg(QString::fromStdString(first.name));
-        const QString second_title = Tr::tr("«%1»").arg(QString::fromStdString(second.name));
+        const QString first_title = Tr::tr("«%1»").arg(style::shownName(QString::fromStdString(first.name)));
+        const QString second_title = Tr::tr("«%1»").arg(style::shownName(QString::fromStdString(second.name)));
 
         auto* banner = new DialogBanner(DialogBanner::Glyph::Fuse,
             Tr::tr("Fusionar cajas"),

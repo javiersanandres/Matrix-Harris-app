@@ -44,6 +44,7 @@ namespace ui::tutorial {
 
         constexpr int CARD_WIDTH = 560;
         constexpr int CARD_PADDING = 22;
+        constexpr int CARD_MARGIN = 16;  // between the card and the window's edges
 
     } // namespace
 
@@ -496,18 +497,31 @@ QPushButton#skip:hover { color: #4F46E5; }
         text_->setText(step.text);
         const QPixmap source = step.image.isEmpty() ? QPixmap() : QPixmap(step.image);
         picture_->setVisible(!source.isNull());
-        if (!source.isNull()) {
-            // As large as the window leaves room for (the rest of the card
-            // takes about 330 px), so the menus in the pictures stay legible.
-            const int max_height = std::clamp(height() - 360, 140, 520);
-            picture_->setPixmap(roundedPicture(source, CARD_WIDTH - 2 * CARD_PADDING, max_height, devicePixelRatioF()));
-        }
+        // As large as the window leaves room for (the rest of the card
+        // takes about 330 px), so the menus in the pictures stay legible.
+        int picture_height = std::clamp(height() - 360, 140, 520);
+        auto setPicture = [&] {
+            if (!source.isNull())
+                picture_->setPixmap(roundedPicture(source, CARD_WIDTH - 2 * CARD_PADDING, picture_height, devicePixelRatioF()));
+        };
+        setPicture();
         prev_->setEnabled(current_ > 0);
         language_->setVisible(current_ == 0);
         next_->setText(current_ + 1 < n ? Tr::tr("Siguiente  ›") : Tr::tr("Terminar"));
         // The wrapped labels need their height for the card's width.
-        card_->layout()->activate();
-        card_->resize(CARD_WIDTH, card_->layout()->totalHeightForWidth(CARD_WIDTH));
+        auto fit = [&] {
+            card_->layout()->activate();
+            card_->resize(CARD_WIDTH, card_->layout()->totalHeightForWidth(CARD_WIDTH));
+        };
+        fit();
+        // The rest can take more (the first card's language button, a long
+        // text, large system fonts): the picture gives way, so the card stays
+        // whole inside the window, with its margins (see cardPosition).
+        if (const int over = card_->height() - (height() - 2 * CARD_MARGIN); over > 0 && !source.isNull()) {
+            picture_height = std::max(80, picture_->pixmap().deviceIndependentSize().toSize().height() - over);
+            setPicture();
+            fit();
+        }
 
         const QPoint target = cardPosition(unite(holesFor(step)).toAlignedRect(), card_->size());
         if (animate && card_placed_) {
@@ -525,7 +539,7 @@ QPushButton#skip:hover { color: #4F46E5; }
     }
 
     QPoint TutorialOverlay::cardPosition(const QRect& focus, QSize card) const {
-        constexpr int MARGIN = 16, GAP = 18;
+        constexpr int MARGIN = CARD_MARGIN, GAP = 18;
         const QRect area = rect().adjusted(MARGIN, MARGIN, -MARGIN, -MARGIN);
         auto clampX = [&](int x) { return std::clamp(x, area.left(), std::max(area.left(), area.right() - card.width())); };
         auto clampY = [&](int y) { return std::clamp(y, area.top(), std::max(area.top(), area.bottom() - card.height())); };

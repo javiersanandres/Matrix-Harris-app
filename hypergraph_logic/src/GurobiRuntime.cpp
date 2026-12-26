@@ -244,15 +244,31 @@ namespace hypergraph_logic {
 			return (info.st_mode & (S_IWGRP | S_IWOTH)) == 0;
 		}
 
-		// The library to load for `file`, with its links resolved, if it and its
-		// folder are owned safely; nothing otherwise. Libraries carry no signature
-		// on Linux, so this is what keeps another user from putting one in a
-		// folder of the search path. The resolved path is what gets loaded, so a
-		// link cannot be pointed elsewhere between the check and the load.
+		// Whether nobody but root or this user can replace what folder holds: it is
+		// owned safely, or (like /tmp) owned by root with the sticky bit, where
+		// others may add entries but not rename or remove anyone else's.
+		bool folderHoldsSafely(const fs::path& folder) {
+			if (ownedSafely(folder)) return true;
+			struct stat info {};
+			return stat(folder.c_str(), &info) == 0 && info.st_uid == 0 && (info.st_mode & S_ISVTX) != 0;
+		}
+
+		// The library to load for `file`, with its links resolved, if it is owned
+		// safely, as is its folder, and every folder above it holds safely (as
+		// ssh checks a key's path): otherwise someone else could replace the
+		// library, its folder, or a folder on the way. Nothing if not. Libraries
+		// carry no signature on Linux, so this is what keeps another user from
+		// putting one in a folder of the search path. The resolved path is what
+		// gets loaded, so a link cannot be pointed elsewhere between the check
+		// and the load.
 		std::optional<fs::path> safeLibrary(const fs::path& file) {
 			std::error_code ec;
 			const fs::path real = fs::canonical(file, ec);
 			if (ec || !ownedSafely(real) || !ownedSafely(real.parent_path())) return std::nullopt;
+			for (fs::path folder = real.parent_path().parent_path(); ; folder = folder.parent_path()) {
+				if (!folderHoldsSafely(folder)) return std::nullopt;
+				if (folder == folder.parent_path()) break; // the root
+			}
 			return real;
 		}
 #ifdef __APPLE__

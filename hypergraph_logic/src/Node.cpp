@@ -165,7 +165,11 @@ namespace hypergraph_logic {
 	// ============================================================================
 	double Node::getWidth() const noexcept {
 		if (isDummy()) return DUMMY_NODE_WIDTH;
-		return attributes_->boxWidth(box_sizes_.get());
+		return widthWith(*attributes_);
+	}
+
+	double Node::widthWith(const NodeAttributes& attributes) const noexcept {
+		return std::max(attributes.boxWidth(box_sizes_.get()), lines_width_);
 	}
 
 	double Node::getHeight() const noexcept {

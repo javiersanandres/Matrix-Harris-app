@@ -25,8 +25,9 @@ namespace hypergraph_logic {
 	// folder of the search path could otherwise put a library there that this
 	// program would run. On Windows it must carry a valid signature of Gurobi
 	// Optimization. On Linux and macOS it and its folder must belong to root or
-	// to this user, with no write access for anyone else, and on macOS it must
-	// also be signed with Gurobi Optimization's Developer ID.
+	// to this user, with no write access for anyone else, and so must every
+	// folder above (or be a root-owned sticky one, such as /tmp); on macOS it
+	// must also be signed with Gurobi Optimization's Developer ID.
 	// ============================================================================
 
 	// What Gurobi this process can use. HiGHS is always there as the fallback,

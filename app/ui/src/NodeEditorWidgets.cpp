@@ -10,6 +10,7 @@
 #include <QGridLayout>
 #include <QHBoxLayout>
 #include <QIntValidator>
+#include <QKeyEvent>
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
@@ -68,6 +69,14 @@ namespace ui {
         QString sizeText(const NodeAttributes& a, const BoxSizes* sizes) {
             return QStringLiteral("%1 × %2 px%3").arg(qRound(a.boxWidth(sizes))).arg(qRound(a.boxHeight(sizes)))
                 .arg(a.width || a.height ? QString() : Tr::tr(" (de la forma)"));
+        }
+
+        // A value on a merge chip: what fits beside its arrow (and its picture, if
+        // it has one), and the whole of it in its tooltip.
+        void setChipText(QLabel* label, const QString& text, bool with_picture = false) {
+            const int room = CHIP_WIDTH - (with_picture ? 82 : 50);
+            label->setText(style::styledMetrics(label).elidedText(text, Qt::ElideRight, room));
+            label->setToolTip(style::plainTip(style::shownName(text, style::SHOWN_NAME_IN_TIP)));
         }
 
         QString fireName(FireState fire) {
@@ -392,6 +401,59 @@ QScrollBar::add-page, QScrollBar::sub-page { background: none; }
         p.setFont(sub_font);
         p.setPen(QColor(255, 255, 255, 215));
         p.drawText(QRectF(84, 46, r.width() - 130, 24), Qt::AlignLeft | Qt::AlignVCenter, subtitle_);
+    }
+
+    // ============================================================================
+    // ShapeList
+    // ============================================================================
+
+    ShapeList::ShapeList(QWidget* parent) : QListWidget(parent) {
+        setObjectName("shapeList");
+        setViewMode(QListView::IconMode);
+        setFlow(QListView::LeftToRight);
+        setMovement(QListView::Static);
+        setResizeMode(QListView::Adjust);
+        setIconSize(PICTURE);
+        setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+        setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+        setSelectionMode(QAbstractItemView::SingleSelection);
+        setCursor(Qt::PointingHandCursor);
+    }
+
+    void ShapeList::addShape(NodeShape shape, const QPixmap& picture, const QString& name, const QString& tip) {
+        auto* item = new QListWidgetItem(QIcon(picture), name);
+        item->setToolTip(tip);
+        item->setData(Qt::UserRole, static_cast<int>(shape));
+        item->setTextAlignment(Qt::AlignHCenter | Qt::AlignBottom);
+        addItem(item);
+        fitTiles();
+    }
+
+    bool ShapeList::event(QEvent* event) {
+        const bool handled = QListWidget::event(event);
+        // The font in use is known once the dialog's style reaches the list.
+        if (event->type() == QEvent::Polish || event->type() == QEvent::FontChange) fitTiles();
+        return handled;
+    }
+
+    void ShapeList::fitTiles() {
+        constexpr int MARGIN = 8, ROOM_IN_A_ROW = 540;
+        int width = 98;
+        for (int i = 0; i < count(); ++i)
+            width = std::max(width, fontMetrics().horizontalAdvance(item(i)->text()) + 24);
+        const QSize tile(width, std::max(72, 56 + fontMetrics().height()));
+
+        const int tiles = std::max(count(), 1);
+        const bool one_row = tiles * width + MARGIN <= ROOM_IN_A_ROW;
+        const int columns = one_row ? tiles : 2;
+        const int rows = (tiles + columns - 1) / columns;
+        setWrapping(!one_row);
+        setGridSize(tile);
+        for (int i = 0; i < count(); ++i) item(i)->setSizeHint(tile - QSize(6, 6));
+        setFixedHeight(rows * tile.height() + MARGIN);
+        setMinimumWidth(columns * width + MARGIN);
+        // Two by two: no wider, or a third would go up to the first row.
+        setMaximumWidth(one_row ? QWIDGETSIZE_MAX : columns * width + MARGIN);
     }
 
     // ============================================================================
@@ -731,6 +793,9 @@ QScrollBar::add-page, QScrollBar::sub-page { background: none; }
             emit valueChanged(value_);
         });
         connect(combo_->lineEdit(), &QLineEdit::editingFinished, this, &FontSizeSelector::commitText);
+        // The field reports the end of editing only for a valid size: an
+        // emptied field (or "0") must be put back too when the user leaves it.
+        combo_->lineEdit()->installEventFilter(this);
         connect(grow_, &QToolButton::clicked, this, [this] { step(true); });
         connect(shrink_, &QToolButton::clicked, this, [this] { step(false); });
 
@@ -744,6 +809,17 @@ QScrollBar::add-page, QScrollBar::sub-page { background: none; }
         const QSignalBlocker block(combo_);
         combo_->setCurrentText(QString::number(size));
         if (changed) emit valueChanged(value_);
+    }
+
+    bool FontSizeSelector::eventFilter(QObject* watched, QEvent* event) {
+        if (combo_ && watched == combo_->lineEdit()) {
+            if (event->type() == QEvent::FocusOut) commitText();
+            else if (event->type() == QEvent::KeyPress) {
+                const int key = static_cast<QKeyEvent*>(event)->key();
+                if (key == Qt::Key_Return || key == Qt::Key_Enter) commitText();
+            }
+        }
+        return QWidget::eventFilter(watched, event);
     }
 
     void FontSizeSelector::commitText() {
@@ -1230,8 +1306,8 @@ QScrollBar::add-page, QScrollBar::sub-page { background: none; }
         // The sizes shown on each side when merging are the project's.
         if (left_ && right_ && merge_rows_[Size].left_chip) {
             const BoxSizes* sizes = project_ ? &project_->layout.box_sizes : nullptr;
-            if (auto* l = merge_rows_[Size].left_chip->findChild<QLabel*>("chipText")) l->setText(sizeText(*left_, sizes));
-            if (auto* r = merge_rows_[Size].right_chip->findChild<QLabel*>("chipText")) r->setText(sizeText(*right_, sizes));
+            if (auto* l = merge_rows_[Size].left_chip->findChild<QLabel*>("chipText")) setChipText(l, sizeText(*left_, sizes));
+            if (auto* r = merge_rows_[Size].right_chip->findChild<QLabel*>("chipText")) setChipText(r, sizeText(*right_, sizes));
         }
         sync();
         emit attributesChanged();
@@ -1395,31 +1471,12 @@ QScrollBar::add-page, QScrollBar::sub-page { background: none; }
             return name_;
         }
         case Shape: {
-            shape_ = new QListWidget;
-            shape_->setObjectName("shapeList");
-            shape_->setViewMode(QListView::IconMode);
-            shape_->setFlow(QListView::LeftToRight);
-            shape_->setWrapping(false);
-            shape_->setMovement(QListView::Static);
-            shape_->setResizeMode(QListView::Adjust);
-            shape_->setIconSize(QSize(46, 34));
-            shape_->setGridSize(QSize(98, 72));
-            shape_->setFixedHeight(80);
-            shape_->setMinimumWidth(4 * 98 + 8);
-            shape_->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-            shape_->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-            shape_->setSelectionMode(QAbstractItemView::SingleSelection);
-            shape_->setCursor(Qt::PointingHandCursor);
+            auto* shapes = new ShapeList;
             for (NodeShape s : { NodeShape::Rectangle, NodeShape::RoundedRectangle,
-                                 NodeShape::Circle, NodeShape::Rhombus }) {
-                auto* item = new QListWidgetItem(
-                    QIcon(renderNodeIcon(iconAttributes(s), QSize(46, 34), dpr)), shapeTileName(s));
-                item->setToolTip(shapeName(s));
-                item->setData(Qt::UserRole, static_cast<int>(s));
-                item->setTextAlignment(Qt::AlignHCenter | Qt::AlignBottom);
-                item->setSizeHint(QSize(92, 66));
-                shape_->addItem(item);
-            }
+                                 NodeShape::Circle, NodeShape::Rhombus })
+                shapes->addShape(s, renderNodeIcon(iconAttributes(s), ShapeList::PICTURE, dpr),
+                    shapeTileName(s), shapeName(s));
+            shape_ = shapes;
             connect(shape_, &QListWidget::currentRowChanged, this, [this](int r) {
                 if (syncing_ || r < 0) return;
                 current_.shape = static_cast<NodeShape>(shape_->item(r)->data(Qt::UserRole).toInt());
@@ -1522,7 +1579,7 @@ QScrollBar::add-page, QScrollBar::sub-page { background: none; }
         chip->setCursor(Qt::PointingHandCursor);
         chip->setAutoDefault(false);
         chip->setFixedWidth(CHIP_WIDTH);
-        chip->setToolTip(Tr::tr("Quedarse con el valor de %1").arg(left ? left_title_ : right_title_));
+        chip->setToolTip(style::plainTip(Tr::tr("Quedarse con el valor de %1").arg(left ? left_title_ : right_title_)));
         auto* h = new QHBoxLayout(chip);
         h->setContentsMargins(8, 6, 8, 6);
         h->setSpacing(6);
@@ -1535,7 +1592,9 @@ QScrollBar::add-page, QScrollBar::sub-page { background: none; }
         arrow->setFixedSize(22, 22);
         if (!left) h->addWidget(arrow);
 
+        bool has_picture = false;
         auto addIcon = [&](const QPixmap& pm) {
+            has_picture = true;
             auto* icon = new QLabel;
             icon->setPixmap(pm);
             h->addWidget(icon);
@@ -1544,8 +1603,7 @@ QScrollBar::add-page, QScrollBar::sub-page { background: none; }
             auto* label = new QLabel;
             label->setObjectName("chipText");
             label->setTextFormat(Qt::PlainText); // the field as typed, never as HTML
-            label->setText(label->fontMetrics().elidedText(text, Qt::ElideRight, CHIP_WIDTH - 80));
-            label->setToolTip(style::plainTip(text));
+            setChipText(label, text, has_picture);
             h->addWidget(label, 1);
         };
         connect(chip, &QPushButton::clicked, this, [this, field, left] { takeField(field, left ? *left_ : *right_); });
@@ -1605,7 +1663,7 @@ QScrollBar::add-page, QScrollBar::sub-page { background: none; }
         auto* take_all = new QPushButton(left ? Tr::tr("Conservar todo  →") : Tr::tr("←  Conservar todo"));
         take_all->setObjectName("ghost");
         take_all->setCursor(Qt::PointingHandCursor);
-        take_all->setToolTip(Tr::tr("Usar todos los valores de %1").arg(title));
+        take_all->setToolTip(style::plainTip(Tr::tr("Usar todos los valores de %1").arg(title)));
         connect(take_all, &QPushButton::clicked, this, [this, left] { takeAll(left ? *left_ : *right_); });
         v->addWidget(take_all, 0, Qt::AlignCenter);
         return frame;
@@ -1725,6 +1783,9 @@ QScrollBar::add-page, QScrollBar::sub-page { background: none; }
         syncing_ = true;
 
         const QString name = QString::fromStdString(current_.name);
+        // A name longer than the field's usual limit (only a file can bring
+        // one) is shown whole: cut, it would be saved cut.
+        if (name.size() > name_->maxLength()) name_->setMaxLength(static_cast<int>(name.size()));
         if (name_->text() != name) name_->setText(name);
 
         for (int r = 0; r < shape_->count(); ++r) {

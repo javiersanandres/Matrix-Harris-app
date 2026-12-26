@@ -4,8 +4,10 @@
 #include <QIcon>
 #include <QPixmap>
 #include <QString>
+#include <QStringList>
 #include <QTextDocument>
 
+class QFontMetrics;
 class QMenu;
 class QWidget;
 
@@ -48,6 +50,32 @@ namespace ui::style {
     inline QString menuName(QString text) {
         return text.replace(QLatin1Char('&'), QStringLiteral("&&"));
     }
+
+    // A name (of a box, a diagram, a project or a file) inside a message, a
+    // dialog, a menu or the status bar: on one line, and past `max` characters
+    // cut to its first ones and "…" (hypergraph_logic::shownName). Nothing
+    // limits a name's length; shown whole, a long one would stretch the dialog
+    // or menu past the screen.
+    QString shownName(const QString& name, int max = 60);
+
+    // A name inside a tooltip, where more of it is read: up to this many.
+    inline constexpr int SHOWN_NAME_IN_TIP = 300;
+
+    // A name on one line, cut with "…" to the width it has.
+    QString fittedName(const QFontMetrics& font, const QString& name, int width);
+
+    // The font a widget will be drawn with, for cutting its text to size. Until
+    // it is shown, or this is called, a widget has the font of before its style
+    // sheet: smaller or thinner letters than it will show.
+    QFontMetrics styledMetrics(const QWidget* widget);
+
+    // A file or folder path inside a message: past `max` characters its start
+    // and its end (the file's own name) are kept, "…" in between.
+    QString shownPath(const QString& path, int max = 100);
+
+    // Names listed in a message, joined by ", ": at most `max_items` of them
+    // (each one as shownName, between «» if `quoted`) and then "y 3 más".
+    QString shownList(const QStringList& names, bool quoted = false, int max_items = 8);
 
     // Every icon used by the editor chrome, drawn with QPainter so they stay
     // crisp at any size and screen scale.

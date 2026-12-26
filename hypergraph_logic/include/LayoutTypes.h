@@ -52,6 +52,16 @@ namespace hypergraph_logic {
     inline constexpr double MIN_NODE_HEIGHT = 30.0;
     inline constexpr double MAX_NODE_HEIGHT = 300.0;
 
+    // Least spacing between two ports of one side of a box.
+    inline constexpr double MIN_PORT_SPACING = 5.0;
+
+    // Least width a box has per port of a side (w / (k + 1), their spacing when
+    // spread evenly). Lining ports up and keeping lines apart may take a quarter
+    // of the even spacing, which must leave MIN_PORT_SPACING. A box whose lines
+    // need more width than its own size is drawn as wide as they need (see
+    // Node::getWidth), past MAX_NODE_WIDTH too.
+    inline constexpr double MIN_EVEN_PORT_SPACING = MIN_PORT_SPACING / 0.75;
+
     // Dummy nodes are invisible bend-points on edges. Due to vertical overlap
     // issues, we need to assing them a width for the port assignment step.
     inline constexpr double DUMMY_NODE_WIDTH = 10.0;

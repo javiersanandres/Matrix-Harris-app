@@ -98,6 +98,11 @@ namespace ui {
     }
 
     void DiagramView::mouseMoveEvent(QMouseEvent* event) {
+        // The release may have gone to a dialog that opened meanwhile.
+        if (panning_ && !(event->buttons() & (Qt::LeftButton | Qt::MiddleButton))) {
+            panning_ = false;
+            viewport()->setCursor(thumbnail_ ? Qt::OpenHandCursor : Qt::ArrowCursor);
+        }
         if (panning_) {
             QPoint delta = event->position().toPoint() - pan_start_;
             pan_start_ = event->position().toPoint();
@@ -157,7 +162,10 @@ namespace ui {
 
     void DiagramView::applyZoom(double factor) {
         double new_zoom = current_zoom_ * factor;
-        if (new_zoom < ZOOM_MIN || new_zoom > ZOOM_MAX) return;
+        // Refused only further out of the range: a fit can leave the zoom below
+        // the minimum (a very wide diagram, or any wide one in a tab's small
+        // miniature), and zooming in must still work from there.
+        if ((new_zoom < ZOOM_MIN && factor < 1.0) || (new_zoom > ZOOM_MAX && factor > 1.0)) return;
         scale(factor, factor);
         current_zoom_ = new_zoom;
         emit zoomChanged(current_zoom_);

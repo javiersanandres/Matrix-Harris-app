@@ -273,6 +273,27 @@ namespace ui {
         if (was_pending) emit interactionHintChanged(QString());
     }
 
+    void DiagramScene::finishPendingRemoval() {
+        MinimizingProgressDialog::runPending(); // one whose fade ended during another thread's edit
+        if (!fade_ || fade_->state() != QAbstractAnimation::Running) return;
+        // Reaching its end stops it, and finished() (which does the removal)
+        // is emitted here and now.
+        fade_->setCurrentTime(fade_->duration());
+    }
+
+    void DiagramScene::settle() {
+        finishPendingRemoval();
+        cancelInteraction();
+        stopAnimations();
+        if (piece_move_) endPieceMove();
+    }
+
+    void DiagramScene::dropMouse() {
+        if (!mouseGrabberItem() && !box_drag_ && !piece_move_) return;
+        finishPendingRemoval();
+        rebuild(); // every item goes, the one holding the mouse too (and a piece move ends)
+    }
+
     std::unordered_set<Node*> DiagramScene::candidatesFor(InteractionState state,
         Node* first, Hyperedge* edge) const
     {
@@ -361,7 +382,7 @@ namespace ui {
 
     QString DiagramScene::hintFor(InteractionState state) const {
         const QString name = pending_node_
-            ? QString::fromStdString(pending_node_->getName()) : QString();
+            ? style::shownName(QString::fromStdString(pending_node_->getName())) : QString();
         switch (state) {
         case InteractionState::WaitingForSecondNode_AddConnectionParent:
             return Tr::tr("Elige la caja que quedará por encima de «%1»").arg(name);
@@ -401,6 +422,14 @@ namespace ui {
             return;
         }
         swallow_context_menu_ = false; // a new click: its menu is a real one
+        // A block still fading out goes first: what the click opens or starts
+        // (a menu, a drag, a box dialog) is built on the diagram without it.
+        finishPendingRemoval();
+        // A box still holding the mouse, or still lifted, when only this button
+        // is down: the release of its drag never came here (a dialog opened by
+        // a shortcut, or a menu, took it). It lets go first, or this press
+        // would go to it.
+        if (event->buttons() == event->button() && (mouseGrabberItem() || box_drag_)) dropMouse();
 
         QGraphicsItem* item = itemAt(event->scenePos(), QTransform());
 
@@ -457,6 +486,7 @@ namespace ui {
             event->accept();
             return;
         }
+        finishPendingRemoval(); // as for a click: the menu is built without the block
         QGraphicsScene::contextMenuEvent(event);
     }
 
@@ -495,7 +525,7 @@ namespace ui {
         shown.ashes = shown.ashesShare(node->getBoxSizes()); // as its graph's defaults draw it
         style::addMenuHeader(menu,
             renderNodeIcon(shown, QSize(44, 30), dpr),
-            QString::fromStdString(node->getName()),
+            style::shownName(QString::fromStdString(node->getName())),
             Tr::tr("%1 por encima · %2 por debajo")
                 .arg(node->getParents().size()).arg(node->getChildren().size()));
 
@@ -529,10 +559,10 @@ namespace ui {
         }
 
         style::addMenuSection(menu, Tr::tr("Conectar"));
-        addPick(style::Icon::CurrentBelow, Tr::tr("Caja «%1» por debajo de").arg(style::menuName(QString::fromStdString(node->getName()))),
+        addPick(style::Icon::CurrentBelow, Tr::tr("Caja «%1» por debajo de").arg(style::menuName(style::shownName(QString::fromStdString(node->getName())))),
             InteractionState::WaitingForSecondNode_AddConnectionParent,
             Tr::tr("Ninguna caja puede quedar por encima de esta"));
-        addPick(style::Icon::CurrentAbove, Tr::tr("Caja «%1» por encima de").arg(style::menuName(QString::fromStdString(node->getName()))),
+        addPick(style::Icon::CurrentAbove, Tr::tr("Caja «%1» por encima de").arg(style::menuName(style::shownName(QString::fromStdString(node->getName())))),
             InteractionState::WaitingForSecondNode_AddConnectionChild,
             Tr::tr("Ninguna caja puede quedar por debajo de esta"));
         addPick(style::Icon::Fuse, Tr::tr("Fusionar"),
@@ -558,7 +588,7 @@ namespace ui {
             const NodePtr node_ptr = node->shared_from_this();
             auto names = [](const std::vector<NodePtr>& nodes) {
                 QStringList out;
-                for (const auto& n : nodes) out << Tr::tr("«%1»").arg(QString::fromStdString(n->getName()));
+                for (const auto& n : nodes) out << Tr::tr("«%1»").arg(style::shownName(QString::fromStdString(n->getName())));
                 return out.join(QStringLiteral(", "));
             };
             int entries = 0;
@@ -588,8 +618,8 @@ namespace ui {
                     if (k < 0 || k >= static_cast<std::ptrdiff_t>(members.size())) continue;
                     Node* other = members[static_cast<size_t>(k)].get();
                     QAction* a = doubtful->addAction(Tr::tr("Con «%1» (equivalencia)")
-                        .arg(style::menuName(QFontMetrics(doubtful->font()).elidedText(
-                             QString::fromStdString(other->getName()), Qt::ElideRight, 220))));
+                        .arg(style::menuName(style::fittedName(QFontMetrics(doubtful->font()),
+                             QString::fromStdString(other->getName()), 220))));
                     a->setCheckable(true);
                     const bool dashed = !currentGraph().isEquivalenceContinuous(node_ptr, other->shared_from_this());
                     a->setChecked(dashed);
@@ -632,7 +662,7 @@ namespace ui {
 
         auto names = [](const std::vector<NodePtr>& nodes) {
             QStringList out;
-            for (const auto& n : nodes) out << QString::fromStdString(n->getName());
+            for (const auto& n : nodes) out << style::shownName(QString::fromStdString(n->getName()));
             return out.join(QStringLiteral(", "));
         };
         const QString span = names(edge->getSources()) + QStringLiteral("  →  ") + names(edge->getTargets());
@@ -728,8 +758,8 @@ namespace ui {
         for (const auto k : { at - 1, at + 1 }) {
             if (k < 0 || k >= static_cast<std::ptrdiff_t>(members.size())) continue;
             Node* other = members[static_cast<size_t>(k)].get();
-            const QString name = style::menuName(QFontMetrics(menu->font()).elidedText(
-                QString::fromStdString(other->getName()), Qt::ElideRight, 200));
+            const QString name = style::menuName(style::fittedName(QFontMetrics(menu->font()),
+                QString::fromStdString(other->getName()), 200));
             QAction* a = menu->addAction(style::icon(style::Icon::RemoveEquivalence),
                 Tr::tr("Quitar equivalencia con «%1»").arg(name),
                 [this, node, other] { onRemoveEquivalence(node, other); });
@@ -751,7 +781,8 @@ namespace ui {
         menu->setToolTipsVisible(true);
 
         const QString span = QStringLiteral("%1  ≡  %2")
-            .arg(QString::fromStdString(left->getName()), QString::fromStdString(right->getName()));
+            .arg(style::shownName(QString::fromStdString(left->getName())),
+                 style::shownName(QString::fromStdString(right->getName())));
         const qreal dpr = dialogParent() ? dialogParent()->devicePixelRatioF() : qApp->devicePixelRatio();
         style::addMenuHeader(menu,
             style::icon(continuous ? style::Icon::EquivalenceSolid : style::Icon::EquivalenceDashed).pixmap(QSize(28, 28), dpr),
@@ -795,7 +826,8 @@ namespace ui {
             QAction* paste = menu->addAction(style::icon(style::Icon::Paste), Tr::tr("Pegar"),
                 [this, scene_pos] { pasteAt(scene_pos); });
             // The description comes from the clipboard, which any program can fill.
-            paste->setToolTip(style::plainTip(Tr::tr("Pega aquí %1").arg(clipboard::description())));
+            paste->setToolTip(style::plainTip(Tr::tr("Pega aquí %1").arg(
+                style::shownName(clipboard::description(), style::SHOWN_NAME_IN_TIP))));
         }
         help::addHelpButtons(menu, dialogParent());
         menu->popup(QCursor::pos());
@@ -904,8 +936,8 @@ QToolButton#rowButton:pressed { background: #E4E7FF; }
             auto* name = new QLabel(row);
             name->setObjectName("diagramName");
             name->setTextFormat(Qt::PlainText); // a name is shown as typed, never as HTML
-            name->setText(name->fontMetrics().elidedText(d.name, Qt::ElideRight, 190));
-            name->setToolTip(style::plainTip(d.name));
+            name->setText(style::fittedName(style::styledMetrics(name), d.name, 190));
+            name->setToolTip(style::plainTip(style::shownName(d.name, style::SHOWN_NAME_IN_TIP)));
             texts->addWidget(name);
             auto* status = new QLabel(row);
             status->setObjectName("diagramStatus");
@@ -937,7 +969,8 @@ QToolButton#rowButton:pressed { background: #E4E7FF; }
                          : Tr::tr("Añadirlo aquí, donde has hecho clic"));
             QToolButton* remove = makeButton(style::Icon::Trash, is_added && blocked.isEmpty(),
                 !is_added ? Tr::tr("No está en el esquema conjunto")
-                : !blocked.isEmpty() ? blocked + Tr::tr("\nTambién puedes usar «Quitar bloque» en una de sus cajas.")
+                : !blocked.isEmpty() ? style::plainTip( // it names diagrams
+                    blocked + Tr::tr("\nTambién puedes usar «Quitar bloque» en una de sus cajas."))
                 : equivalent_to_others ? Tr::tr("Quitarlo del esquema conjunto, con sus equivalencias con "
                                                         "otros esquemas (el esquema original no cambia)")
                 : Tr::tr("Quitarlo del esquema conjunto (el esquema original no cambia)"));
@@ -951,7 +984,9 @@ QToolButton#rowButton:pressed { background: #E4E7FF; }
             connect(remove, &QToolButton::clicked, this, [this, menu, id] {
                 menu->close();
                 // The confirmation opens once the menu is gone.
-                QTimer::singleShot(0, this, [this, id] { onRemoveDiagram(id.toStdString()); });
+                QTimer::singleShot(0, this, [this, id] {
+                    MinimizingProgressDialog::whenIdle(this, [this, id] { onRemoveDiagram(id.toStdString()); });
+                });
             });
 
             rows->addWidget(row);
@@ -1292,6 +1327,7 @@ QToolButton#rowButton:pressed { background: #E4E7FF; }
     }
 
     void DiagramScene::resizeNode(Node* node, const QSizeF& size, Qt::Orientations sides) {
+        finishPendingRemoval(); // the block confirmed goes first
         // Only what was dragged becomes the box's own: the other side keeps following its default.
         NodeAttributes resized = node->getAttributes();
         if (sides & Qt::Horizontal) resized.width = std::round(size.width());
@@ -1369,6 +1405,9 @@ QToolButton#rowButton:pressed { background: #E4E7FF; }
     }
 
     void DiagramScene::runFullBudgetEdit(const std::function<void()>& edit) {
+        // The edit runs on another thread while the dialog handles events: a
+        // block still fading out must be removed before, not meanwhile.
+        finishPendingRemoval();
         const double expected = predictedFullLayoutSeconds(currentGraph());
         MinimizingProgressDialog::runLayoutUpdate(dialogParent(),
             [this, &edit](const MinimizingProgressDialog::StageReporter& stage) {
@@ -1603,7 +1642,10 @@ QToolButton#rowButton:pressed { background: #E4E7FF; }
 
     void DiagramScene::beginBoxDrag(NodeItem* item) {
         cancelInteraction();
-        stopAnimations();
+        // A block fading out goes on fading: its removal is done when the fade
+        // ends (stopping it would drop the removal the user confirmed).
+        for (QPointer<QVariantAnimation>* a : { &transition_, &lift_, &follow_ })
+            if (*a) (*a)->stop();
         BoxDrag drag;
         drag.item = item;
 
@@ -1860,7 +1902,7 @@ QToolButton#rowButton:pressed { background: #E4E7FF; }
         if (!choice.move_diagram && !choice.move_block) return;
         style::addMenuSection(menu, Tr::tr("Mover"));
         if (choice.move_diagram) {
-            const QString name = style::menuName(QFontMetrics(menu->font()).elidedText(choice.diagram_name, Qt::ElideRight, 200));
+            const QString name = style::menuName(style::fittedName(QFontMetrics(menu->font()), choice.diagram_name, 200));
             QAction* a = menu->addAction(style::icon(style::Icon::Move),
                 name.isEmpty() ? Tr::tr("Mover este esquema") : Tr::tr("Mover esquema «%1»").arg(name),
                 [this, id = choice.diagram_id] { startPieceMove(id, nullptr); });
@@ -1913,8 +1955,8 @@ QToolButton#rowButton:pressed { background: #E4E7FF; }
         }
 
         if (!diagram_id.empty()) {
-            const QString name = style::menuName(QFontMetrics(menu->font()).elidedText(
-                QString::fromStdString(joint.getIncorporatedName(diagram_id)), Qt::ElideRight, 200));
+            const QString name = style::menuName(style::fittedName(QFontMetrics(menu->font()),
+                QString::fromStdString(joint.getIncorporatedName(diagram_id)), 200));
             QAction* a = menu->addAction(style::icon(style::Icon::TakeOut),
                 name.isEmpty() ? Tr::tr("Quitar este esquema") : Tr::tr("Quitar esquema «%1»").arg(name),
                 [this, diagram_id] { onRemoveDiagram(diagram_id); });
@@ -1931,7 +1973,7 @@ QToolButton#rowButton:pressed { background: #E4E7FF; }
 
     void DiagramScene::onRemoveDiagram(const std::string& diagram_id) {
         const JointGraphicalHypergraph& joint = joint_editor_->getGraph();
-        const QString name = QString::fromStdString(joint.getIncorporatedName(diagram_id));
+        const QString name = style::shownName(QString::fromStdString(joint.getIncorporatedName(diagram_id)));
         std::unordered_set<Node*> doomed;
         try { doomed = joint.getRemovableNodes(diagram_id); }
         catch (const std::exception& e) { showError(e); return; }
@@ -1982,14 +2024,14 @@ QToolButton#rowButton:pressed { background: #E4E7FF; }
         QStringList names;
         for (const auto& id : ids) {
             const QString name = QString::fromStdString(joint.getIncorporatedName(id));
-            if (!name.isEmpty()) names << Tr::tr("«%1»").arg(name);
+            if (!name.isEmpty()) names << name;
         }
         QString detail = boxes == 1
             ? Tr::tr("Se quitará esta caja del esquema conjunto.")
             : Tr::tr("Se quitarán sus %1 cajas y sus conexiones del esquema conjunto.").arg(boxes);
         if (!names.isEmpty())
             detail += (names.size() == 1 ? Tr::tr(" Son de %1.") : Tr::tr(" Vienen de %1."))
-                .arg(names.join(QStringLiteral(", ")));
+                .arg(style::shownList(names, true));
         detail += Tr::tr(" Los esquemas originales no cambian.");
 
         if (!dialogs::confirm(dialogParent(), Tr::tr("¿Quitar este bloque del conjunto?"), detail,
@@ -2039,7 +2081,7 @@ QToolButton#rowButton:pressed { background: #E4E7FF; }
         if (copy_diagram) {
             QString text = Tr::tr("Copiar esquema");
             if (is_joint_) {
-                const QString name = style::menuName(QFontMetrics(menu->font()).elidedText(diagram_name, Qt::ElideRight, 200));
+                const QString name = style::menuName(style::fittedName(QFontMetrics(menu->font()), diagram_name, 200));
                 text = name.isEmpty() ? Tr::tr("Copiar este esquema") : Tr::tr("Copiar esquema «%1»").arg(name);
             }
             QAction* a = menu->addAction(style::icon(style::Icon::Copy), text,
@@ -2053,7 +2095,7 @@ QToolButton#rowButton:pressed { background: #E4E7FF; }
         std::unordered_set<Node*> nodes;
         try { nodes = currentGraph().getComponentNodes(box); }
         catch (const std::exception& e) { showError(e); return; }
-        copyNodes(nodes, Tr::tr("el bloque de «%1»").arg(QString::fromStdString(box->getName())));
+        copyNodes(nodes, Tr::tr("el bloque de «%1»").arg(style::shownName(QString::fromStdString(box->getName()))));
     }
 
     void DiagramScene::copyDiagram(const std::string& diagram_id) {
@@ -2063,12 +2105,12 @@ QToolButton#rowButton:pressed { background: #E4E7FF; }
             const JointGraphicalHypergraph& joint = joint_editor_->getGraph();
             try { nodes = joint.getHypergraphNodes(diagram_id); }
             catch (const std::exception& e) { showError(e); return; }
-            description = Tr::tr("el esquema «%1»").arg(QString::fromStdString(joint.getIncorporatedName(diagram_id)));
+            description = Tr::tr("el esquema «%1»").arg(style::shownName(QString::fromStdString(joint.getIncorporatedName(diagram_id))));
         }
         else {
             for (const auto& n : currentGraph().getAllNodes()) nodes.insert(n.get());
             description = is_joint_ ? Tr::tr("el esquema conjunto")
-                : Tr::tr("el esquema «%1»").arg(QString::fromStdString(currentGraph().getName()));
+                : Tr::tr("el esquema «%1»").arg(style::shownName(QString::fromStdString(currentGraph().getName())));
         }
         copyNodes(nodes, description);
     }
@@ -2083,6 +2125,7 @@ QToolButton#rowButton:pressed { background: #E4E7FF; }
 
     QString DiagramScene::copyAt(const QPointF& scene_pos) {
         if (piece_move_ || state_ != InteractionState::Idle) return QString();
+        finishPendingRemoval(); // the block going is not copied
 
         // The box or connection under the point (or under one of its parts).
         Node* box = nullptr;
@@ -2106,6 +2149,7 @@ QToolButton#rowButton:pressed { background: #E4E7FF; }
 
     bool DiagramScene::pasteAt(const QPointF& scene_pos) {
         if (is_joint_ || piece_move_) return false;
+        finishPendingRemoval(); // the block confirmed goes first
         cancelInteraction();
         auto piece = clipboard::piece();
         if (!piece) return false;
@@ -2142,6 +2186,8 @@ QToolButton#rowButton:pressed { background: #E4E7FF; }
                 items->push_back(item);
         for (EquivalenceItem* item : equivalence_items_)
             if (doomed.count(item->left()) || doomed.count(item->right())) items->push_back(item);
+        // Going: not to be dragged, resized or opened while it fades.
+        for (QGraphicsItem* item : *items) item->setEnabled(false);
 
         stopAnimations();
         fade_ = new QVariantAnimation(this);
@@ -2157,15 +2203,18 @@ QToolButton#rowButton:pressed { background: #E4E7FF; }
             }
         });
         connect(fade_, &QVariantAnimation::finished, this, [this, apply = std::move(apply)] {
-            const auto from = nodeCenters();
-            try { apply(); }
-            catch (const std::exception& e) {
-                showError(e);
+            // Never while another thread edits the project: after it.
+            MinimizingProgressDialog::whenIdle(this, [this, apply] {
+                const auto from = nodeCenters();
+                try { apply(); }
+                catch (const std::exception& e) {
+                    showError(e);
+                    rebuildAnimated(from);
+                    return;
+                }
                 rebuildAnimated(from);
-                return;
-            }
-            rebuildAnimated(from);
-            emit graphChanged();
+                emit graphChanged();
+            });
         });
         fade_->start(QAbstractAnimation::DeleteWhenStopped);
     }
@@ -2296,7 +2345,7 @@ QToolButton#rowButton:pressed { background: #E4E7FF; }
         }
         const QString what = diagram_id.empty()
             ? Tr::tr("el bloque")
-            : Tr::tr("«%1»").arg(QString::fromStdString(joint_editor_->getGraph().getIncorporatedName(diagram_id)));
+            : Tr::tr("«%1»").arg(style::shownName(QString::fromStdString(joint_editor_->getGraph().getIncorporatedName(diagram_id))));
         emit interactionHintChanged(Tr::tr("Llevas %1 colgando del ratón: haz clic donde quieras dejarlo "
                                                    "· Esc para cancelar").arg(what));
         updatePiecePreview();

@@ -110,6 +110,19 @@ namespace ui {
         // on the calling thread.
         static int run(QWidget* anchor, Task task, Options options = {});
 
+        // Whether a task is running: its thread may be editing the project, so
+        // nothing on this one may, nor read what it changes.
+        static bool working();
+
+        // For whatever edits the project later than it was asked for (the end of
+        // a fade, a box let go, a dropped file): runs action now, or, while a
+        // task runs, once it has ended, in the order they came. Forgotten if
+        // context goes before. The dialog handles events, so any of those could
+        // otherwise come during a task and edit the project from two threads.
+        static void whenIdle(QObject* context, std::function<void()> action);
+        // Runs now what whenIdle kept, unless a task runs.
+        static void runPending();
+
         // The same dialog for an edit with the full solve budget (moving a box,
         // an equivalence, a block) when its redraw is predicted to take a while
         // (see hypergraph_logic::predictedFullLayoutSeconds): runs edit on a

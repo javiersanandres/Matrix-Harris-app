@@ -75,6 +75,11 @@ namespace ui {
     }
 
     void FloatingPanel::mouseMoveEvent(QMouseEvent* event) {
+        // The release may have gone to a dialog that opened meanwhile.
+        if (dragging_ && !(event->buttons() & Qt::LeftButton)) {
+            dragging_ = false;
+            update();
+        }
         if (dragging_) {
             moveClamped(mapToParent(event->position().toPoint()) - drag_offset_);
             event->accept();
@@ -161,9 +166,9 @@ QToolButton#hintCancel:hover { background: rgba(255, 255, 255, 48); color: white
         text_->setTextFormat(Qt::PlainText); // hints can quote box names
         row->addWidget(text_);
 
-        auto* key = new QLabel(QStringLiteral("Esc"), this);
-        key->setObjectName("hintKey");
-        row->addWidget(key);
+        key_ = new QLabel(QStringLiteral("Esc"), this);
+        key_->setObjectName("hintKey");
+        row->addWidget(key_);
 
         cancel_ = new QToolButton(this);
         cancel_->setObjectName("hintCancel");
@@ -190,13 +195,13 @@ QToolButton#hintCancel:hover { background: rgba(255, 255, 255, 48); color: white
         fade_->stop();
         fade_->setStartValue(opacity->opacity());
         if (text.isEmpty()) {
+            hint_.clear();
             if (!isVisible()) return;
             fade_->setEndValue(0.0);
         }
         else {
-            text_->setText(text);
-            adjustSize();
-            recentre();
+            hint_ = text;
+            fitText();
             show();
             raise();
             fade_->setEndValue(1.0);
@@ -205,8 +210,27 @@ QToolButton#hintCancel:hover { background: rgba(255, 255, 255, 48); color: white
     }
 
     bool HintBanner::eventFilter(QObject* watched, QEvent* event) {
-        if (watched == parentWidget() && event->type() == QEvent::Resize) recentre();
+        if (watched == parentWidget() && event->type() == QEvent::Resize) {
+            if (hint_.isEmpty()) recentre();
+            else fitText();
+        }
         return QFrame::eventFilter(watched, event);
+    }
+
+    void HintBanner::fitText() {
+        // Hints quote box names, which can be long (and hold line breaks): the
+        // banner, centred over the diagram, keeps «Cancelar» in sight.
+        QString line = hint_;
+        line.replace(QLatin1Char('\r'), QLatin1Char(' ')).replace(QLatin1Char('\n'), QLatin1Char(' '));
+        int room = 600;
+        if (QWidget* parent = parentWidget()) {
+            const QMargins m = layout()->contentsMargins();
+            room = parent->width() - 32 - m.left() - m.right() - 2 * layout()->spacing()
+                 - key_->sizeHint().width() - cancel_->sizeHint().width();
+        }
+        text_->setText(style::styledMetrics(text_).elidedText(line, Qt::ElideRight, std::max(room, 80)));
+        adjustSize();
+        recentre();
     }
 
     void HintBanner::recentre() {

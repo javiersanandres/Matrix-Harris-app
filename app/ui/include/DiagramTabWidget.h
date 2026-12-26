@@ -54,6 +54,8 @@ namespace ui {
         // Replaces the name with a focused, fully selected inline editor (used
         // right after creating a diagram). Does nothing on the joint tab.
         void startRename();
+        // Ends the inline editing, if any, taking the name typed or dropping it.
+        void finishRename(bool commit);
 
         // Shows another scene in the miniature (the joint tab after a project
         // is replaced).
@@ -83,7 +85,6 @@ namespace ui {
         void resizeEvent(QResizeEvent* event) override;
 
     private:
-        void finishRename(bool commit);
         void refreshName();
         void refitMiniature();
         bool miniatureEmpty() const;   // nothing visible to zoom or pan

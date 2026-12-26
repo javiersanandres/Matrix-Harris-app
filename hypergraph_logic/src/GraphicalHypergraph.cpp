@@ -216,6 +216,7 @@ namespace hypergraph_logic {
 		solve_budget_ = budget; // read by orderHyperedges and refinePortsWithMIP
 
 		shareBoxSizes(); // boxes created since the last layout too
+		widenBoxesForTheirLines();
 		reportStage(LayoutStage::PlacingBoxes);
 		assignXCoordinates();
 		unplaced_.clear(); // every node has a layout now
@@ -253,6 +254,23 @@ namespace hypergraph_logic {
 	void GraphicalHypergraph::shareBoxSizes() {
 		for (const auto& node : all_nodes_)
 			if (!node->isDummy() && node->getBoxSizes() != box_sizes_.get()) node->setBoxSizes(box_sizes_);
+	}
+
+	void GraphicalHypergraph::widenBoxesForTheirLines() {
+		// The ports of a box: one below for each line registered in its layer
+		// that starts at it, one above for each of the layer above that ends at
+		// it (see PortAssigner::buildPorts).
+		std::unordered_map<const Node*, int> below, above;
+		for (const auto& [_, data] : layers_)
+			for (const auto& e : data.outgoing_edges) {
+				for (const auto& s : e->getSources()) ++below[s.get()];
+				for (const auto& t : e->getTargets()) ++above[t.get()];
+			}
+		for (const auto& node : all_nodes_) {
+			if (node->isDummy()) continue;
+			const int most = std::max(below[node.get()], above[node.get()]);
+			node->setLinesWidth(most > 1 ? MIN_EVEN_PORT_SPACING * (most + 1) : 0.0);
+		}
 	}
 
 	void GraphicalHypergraph::refreshUncertainPorts() {
@@ -510,6 +528,9 @@ namespace hypergraph_logic {
 		}
 		rest.insert(rest.begin() + static_cast<std::ptrdiff_t>(at), chain.members.begin(), chain.members.end());
 		nodes = std::move(rest);
+		// Dropped inside another chain (between two of its members), it goes to that chain's
+		// nearer end, as a single box would.
+		keepEquivalencesTogether(node->getLayer());
 		return crosses_children && std::any_of(chain.members.begin(), chain.members.end(), hasChildren);
 	}
 

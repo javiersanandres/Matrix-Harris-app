@@ -276,6 +276,14 @@ namespace hypergraph_logic {
 		static std::unique_ptr<JointGraphicalHypergraph> fromJSON(const nlohmann::json& j,
 			const LayoutSettings& settings = {}); // see GraphicalHypergraph::fromJSON
 
+		// ── checkJSON ─────────────────────────────────────────────────────────────
+		//
+		// Throws exactly where fromJSON would, without making a joint (one may
+		// already be live): for checking a project file before the open project
+		// is closed.
+		//
+		static void checkJSON(const nlohmann::json& j, const LayoutSettings& settings = {});
+
 		// Convenience overload: deserializes from a JSON file at the given path.
 		// Throws std::runtime_error if the file cannot be opened or is malformed.
 		static std::unique_ptr<JointGraphicalHypergraph> fromJSON(const std::string& path);

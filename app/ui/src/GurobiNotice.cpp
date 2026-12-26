@@ -5,6 +5,7 @@
 #include "UiStyle.h"
 
 #include <QAbstractButton>
+#include <QApplication>
 #include <QElapsedTimer>
 #include <QPainter>
 #include <QPainterPath>
@@ -86,6 +87,14 @@ namespace ui::gurobi {
         // Shows the notice for `status` over `window`, if there is one to show,
         // then hands over to `then`.
         void present(QWidget* window, GurobiStatus status, const QString& group, const AfterCheck& then) {
+            // Not over a dialog or menu the user opened meanwhile (and what
+            // comes after, the first run's tour, waits as well).
+            if (QApplication::activeModalWidget() || QApplication::activePopupWidget()) {
+                QTimer::singleShot(250, window, [window, status, group, then] {
+                    present(window, status, group, then);
+                });
+                return;
+            }
             Notice notice;
             {
                 QSettings settings;
@@ -214,8 +223,8 @@ namespace ui::gurobi {
         col->setSpacing(14);
 
         auto* link = new QPushButton(install
-            ? Tr::tr("Haga clic aquí para más información sobre cómo instalar Gurobi  ›")
-            : Tr::tr("Haga clic aquí para ver cómo instalar una licencia de Gurobi  ›"), body);
+            ? Tr::tr("Haz clic aquí para más información sobre cómo instalar Gurobi  ›")
+            : Tr::tr("Haz clic aquí para ver cómo instalar una licencia de Gurobi  ›"), body);
         link->setObjectName("guideLink");
         link->setCursor(Qt::PointingHandCursor);
         link->setAutoDefault(false);

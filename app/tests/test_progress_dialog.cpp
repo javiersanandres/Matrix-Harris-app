@@ -6,9 +6,11 @@
 #include <QElapsedTimer>
 #include <QTimer>
 
+#include <atomic>
 #include <chrono>
 #include <stdexcept>
 #include <thread>
+#include <vector>
 
 using namespace hypergraph_logic;
 using ui::MinimizingProgressDialog;
@@ -112,4 +114,54 @@ TEST(ProgressDialog, LayoutUpdateRunsTheEdit) {
             }, 0.2, delay);
         EXPECT_EQ(stages, 2);
     }
+}
+
+// Nothing that would edit the project runs while a task does, whatever asked
+// for it: it waits for the task to end, and then runs, in order.
+TEST(ProgressDialog, WhatIsPendingWaitsForTheTask) {
+    ensureApplication();
+    std::atomic<bool> running{ false };
+    std::vector<int> ran;
+    int while_running = 0;
+    QObject context;
+    auto* gone = new QObject;
+    auto pending = [&](int n) { return [&, n] { while_running += running; ran.push_back(n); }; };
+
+    EXPECT_FALSE(MinimizingProgressDialog::working());
+    MinimizingProgressDialog::whenIdle(&context, pending(0));
+    EXPECT_EQ(ran, std::vector<int>{ 0 }); // no task: at once
+
+    QTimer::singleShot(60, [&] {
+        EXPECT_TRUE(MinimizingProgressDialog::working());
+        MinimizingProgressDialog::whenIdle(&context, pending(1));
+        MinimizingProgressDialog::whenIdle(gone, pending(9)); // its owner goes first
+        MinimizingProgressDialog::whenIdle(&context, [&] {
+            pending(2)();
+            // One of them starts another task: the next waits for that one too.
+            MinimizingProgressDialog::run(nullptr, sleeping(60, 0), delayed(0));
+        });
+        MinimizingProgressDialog::whenIdle(&context, pending(3));
+        delete gone;
+    });
+    for (const bool fails : { false, true }) {
+        const MinimizingProgressDialog::Task task =
+            [&](MIPCancellationToken&, const MinimizingProgressDialog::StageReporter&) -> int {
+                running = true;
+                std::this_thread::sleep_for(std::chrono::milliseconds(250));
+                running = false;
+                if (fails) throw std::runtime_error("boom");
+                return 0;
+            };
+        if (fails) {
+            QTimer::singleShot(60, [&] { MinimizingProgressDialog::whenIdle(&context, pending(4)); });
+            EXPECT_THROW(MinimizingProgressDialog::run(nullptr, task, delayed(0)), std::runtime_error);
+        }
+        else MinimizingProgressDialog::run(nullptr, task, delayed(0));
+        EXPECT_FALSE(MinimizingProgressDialog::working());
+        QElapsedTimer clock;
+        clock.start();
+        while (clock.elapsed() < 200) QApplication::processEvents(QEventLoop::AllEvents, 5);
+    }
+    EXPECT_EQ(ran, (std::vector<int>{ 0, 1, 2, 3, 4 }));
+    EXPECT_EQ(while_running, 0);
 }

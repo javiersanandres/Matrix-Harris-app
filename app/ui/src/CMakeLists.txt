@@ -23,7 +23,6 @@ target_sources(ui_lib
         DiagramView.cpp
         DiagramTabWidget.cpp
         DiagramTabBar.cpp
-        Dialogs.cpp
         NodeVisuals.cpp
         NodeEditorWidgets.cpp
         NodeDialogs.cpp
@@ -33,6 +32,7 @@ target_sources(ui_lib
         BusySpinner.cpp
         MinimizingProgressDialog.cpp
         HelpButton.cpp
+        FocusRing.cpp
         HoverPopup.cpp
         UiStyle.cpp
         AppDialogs.cpp
@@ -67,10 +67,10 @@ target_sources(ui_lib
             ../include/SettingsWidgets.h
             ../include/NodeVisuals.h
             ../include/NodeEditorWidgets.h
-            ../include/AddHypergraphDialog.h
             ../include/MinimizingProgressDialog.h
             ../include/BusySpinner.h
             ../include/HelpButton.h
+            ../include/FocusRing.h
             ../include/HoverPopup.h
             ../include/UiStyle.h
             ../include/AppDialogs.h

@@ -3,6 +3,7 @@
 #include "BusySpinner.h"
 #include "UiStyle.h"
 
+#include <QApplication>
 #include <QFrame>
 #include <QHBoxLayout>
 #include <QLabel>
@@ -10,6 +11,7 @@
 #include <QPainter>
 #include <QPainterPath>
 #include <QElapsedTimer>
+#include <QPointer>
 #include <QPushButton>
 #include <QTimer>
 #include <QVBoxLayout>
@@ -19,6 +21,7 @@
 #include <chrono>
 #include <cmath>
 #include <condition_variable>
+#include <deque>
 #include <mutex>
 #include <thread>
 
@@ -295,7 +298,45 @@ namespace ui {
         StyledDialog::reject();
     }
 
+    // ── What waits for a task ─────────────────────────────────────────────────
+    // All of it on the GUI thread: run() and whenIdle() are only called there.
+    namespace {
+        struct Waiting { QPointer<QObject> context; std::function<void()> action; };
+        std::deque<Waiting> waiting;
+        int tasks_running = 0;
+
+        // Counts a task from before its thread starts until after it has ended,
+        // however run() is left.
+        struct TaskRunning {
+            TaskRunning() { ++tasks_running; }
+            ~TaskRunning() {
+                // Queued: the caller first takes in what the task did.
+                if (--tasks_running == 0 && !waiting.empty())
+                    QMetaObject::invokeMethod(qApp, [] { MinimizingProgressDialog::runPending(); }, Qt::QueuedConnection);
+            }
+        };
+    }
+
+    bool MinimizingProgressDialog::working() { return tasks_running > 0; }
+
+    void MinimizingProgressDialog::whenIdle(QObject* context, std::function<void()> action) {
+        // Behind what already waits, unless that has to wait again.
+        runPending();
+        if (working() || !waiting.empty()) waiting.push_back({ context, std::move(action) });
+        else action();
+    }
+
+    void MinimizingProgressDialog::runPending() {
+        // One may start a task of its own: the rest then waits for that one.
+        while (!working() && !waiting.empty()) {
+            const Waiting next = std::move(waiting.front());
+            waiting.pop_front();
+            if (next.context) next.action();
+        }
+    }
+
     int MinimizingProgressDialog::run(QWidget* anchor, Task task, Options options) {
+        const TaskRunning running; // before job: it goes after the thread has ended
         auto job = std::make_shared<Job>();
         job->start(std::move(task));
 

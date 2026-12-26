@@ -70,7 +70,11 @@ namespace app_logic {
 				const json& d = j.at("defaults");
 				if (d.contains("colour"))      s.colour = colorFromHex(d.at("colour").get<std::string>());
 				if (d.contains("font_colour")) s.font_colour = colorFromHex(d.at("font_colour").get<std::string>());
-				if (d.contains("font_size"))   s.font_size = d.at("font_size").get<int>();
+				// Read as a number and clamped before it becomes an int: get<int> of a number
+				// out of int's range is undefined.
+				if (d.contains("font_size"))
+					s.font_size = static_cast<int>(std::clamp(d.at("font_size").get<double>(),
+						double(MIN_FONT_SIZE), double(MAX_FONT_SIZE)));
 				if (d.contains("shape"))       s.shape = shapeFromKey(d.at("shape").get<std::string>());
 				if (d.contains("equivalence_continuous"))
 					s.equivalence_continuous = d.at("equivalence_continuous").get<bool>();

@@ -3,7 +3,10 @@
 #include <algorithm>
 #include <atomic>
 #include <charconv>
+#include <chrono>
 #include <climits>
+#include <cstdio>
+#include <random>
 #include <cstdint>
 #include <limits>
 #include <cmath>
@@ -148,8 +151,20 @@ namespace hypergraph_logic {
 	// ============================================================================
 
 	std::string GraphicalHypergraph::generateId() {
+		// Unique across sessions, not only within one: ids are saved, and a counter
+		// alone starts again at 1 every time the app opens, so a diagram made
+		// later could take the id of one already in the file or in its joint. A
+		// random part chosen once per session keeps them apart.
+		static const std::string session = [] {
+			std::random_device device;
+			std::uint64_t bits = (std::uint64_t(device()) << 32) ^ device();
+			bits ^= static_cast<std::uint64_t>(std::chrono::high_resolution_clock::now().time_since_epoch().count());
+			char text[17];
+			std::snprintf(text, sizeof text, "%016llx", static_cast<unsigned long long>(bits));
+			return std::string(text);
+		}();
 		static std::atomic<uint64_t> counter{ 1 };
-		return "gh-" + std::to_string(counter.fetch_add(1, std::memory_order_relaxed));
+		return "gh-" + session + "-" + std::to_string(counter.fetch_add(1, std::memory_order_relaxed));
 	}
 
 	// ============================================================================
@@ -172,6 +187,7 @@ namespace hypergraph_logic {
 			new_node->setLayer(n->getLayer());
 			new_node->setDesiredLayer(n->getDesiredLayer());
 			new_node->creation_order_ = n->creation_order_;
+			new_node->setLinesWidth(n->getLinesWidth());
 			node_map[n.get()] = new_node;
 			copy.all_nodes_.push_back(new_node);
 		}
@@ -699,40 +715,81 @@ namespace hypergraph_logic {
 		}
 
 		// ── Pass 2d: reconstruct layout maps ──────────────────────────────────────
-		const auto& layout = j.at("layout");
+		// The drawing is only where the boxes go: if it cannot be read (a key
+		// missing, a box or line it does not know, a value of another type), it is
+		// dropped like an incomplete one below, and the file opens to be laid out
+		// again, rather than refusing the boxes and connections with it.
+		try {
+			const auto& layout = j.at("layout");
 
-		for (const auto& [key, val] : layout.at("layer_layout").items())
-			g.layer_layout_[layerFromKey(key)] = val.get<double>();
+			for (const auto& [key, val] : layout.at("layer_layout").items())
+				g.layer_layout_[layerFromKey(key)] = val.get<double>();
 
-		for (const auto& ne : layout.at("node_layout")) {
-			int nid = intFrom(ne.at("node_id"));
-			Node* raw = node_by_id.at(nid).get();
-			NodeLayout& nl = g.node_layout_[raw];
-			nl.x = ne.at("x").get<double>();
-			nl.node = node_by_id.at(nid);
+			for (const auto& ne : layout.at("node_layout")) {
+				int nid = intFrom(ne.at("node_id"));
+				Node* raw = node_by_id.at(nid).get();
+				NodeLayout& nl = g.node_layout_[raw];
+				nl.x = ne.at("x").get<double>();
+				nl.node = node_by_id.at(nid);
 
-			for (const auto& port : ne.at("source_ports"))
-				nl.source_ports.push_back({
-					edge_by_id.at(intFrom(port.at("edge_id"))).get(),
-					port.at("x").get<double>()
-					});
-			for (const auto& port : ne.at("target_ports"))
-				nl.target_ports.push_back({
-					edge_by_id.at(intFrom(port.at("edge_id"))).get(),
-					port.at("x").get<double>()
-					});
+				for (const auto& port : ne.at("source_ports"))
+					nl.source_ports.push_back({
+						edge_by_id.at(intFrom(port.at("edge_id"))).get(),
+						port.at("x").get<double>()
+						});
+				for (const auto& port : ne.at("target_ports"))
+					nl.target_ports.push_back({
+						edge_by_id.at(intFrom(port.at("edge_id"))).get(),
+						port.at("x").get<double>()
+						});
+			}
+
+			for (const auto& ee : layout.at("edge_layout")) {
+				int eid = intFrom(ee.at("edge_id"));
+				double y = ee.at("y").get<double>();
+				g.edge_layout_[edge_by_id.at(eid).get()] = y;
+			}
 		}
-
-		for (const auto& ee : layout.at("edge_layout")) {
-			int eid = intFrom(ee.at("edge_id"));
-			double y = ee.at("y").get<double>();
-			g.edge_layout_[edge_by_id.at(eid).get()] = y;
+		catch (const std::exception&) {
+			g.layer_layout_.clear();
+			g.node_layout_.clear();
+			g.edge_layout_.clear();
 		}
 
 		g.shareBoxSizes(); // the sizes layoutProblem measures the boxes by
 		// Nothing below (nor any edit or layout later) may see a graph that is
 		// not well formed: a damaged or crafted file stops here.
 		g.checkWellFormed();
+		// A box deeper than its parents and its desired layer need is one the user
+		// placed there, and records it as its desired layer. Files from before desired
+		// layers were saved (and files edited by hand) can lack it: the box is kept
+		// where it is, as placed. A chain needs the deepest of its members' layers.
+		{
+			std::unordered_map<const Node*, int> own; // each box's layer by its own rule
+			for (const auto& n : g.all_nodes_) {
+				if (n->isDummy()) continue;
+				int layer = n->getDesiredLayer();
+				for (const auto& p : n->getParents()) layer = std::max(layer, p->getLayer() + 1);
+				own[n.get()] = std::max(layer, 0);
+			}
+			for (const auto& n : g.all_nodes_) {
+				if (n->isDummy()) continue;
+				int needed = 0;
+				for (const auto& m : g.equivalentNodes(n)) needed = std::max(needed, own[m.get()]);
+				if (n->getLayer() > needed) n->setDesiredLayer(n->getLayer());
+			}
+		}
+		// Versions 1.0.0 and 1.0.1 could save a connection that others imply.
+		// What was read is well formed again without them.
+		if (g.removeImpliedConnections()) g.checkWellFormed();
+		g.widenBoxesForTheirLines(); // for layoutProblem too, as the sizes above
+		// The heights follow from the x's, the order of the lines and the
+		// settings: they are worked out here, so a file cannot bring others.
+		if (!g.node_layout_.empty()) {
+			g.layer_layout_.clear();
+			g.edge_layout_.clear();
+			g.assignYCoordinates();
+		}
 		// A layout that cannot be drawn as it is (incomplete, not matching the
 		// lines, or breaking the drawing rules for these settings) is dropped
 		// rather than refusing the file: the boxes and connections are what
@@ -749,6 +806,52 @@ namespace hypergraph_logic {
 		g.refreshUncertainPorts(); // Port::uncertain comes from the connections, not the file
 
 		return g;
+	}
+
+	// ============================================================================
+	// removeImpliedConnections
+	//
+	// A connection u -> v is implied when v is also below another child of u. The
+	// boxes below each box are gathered bottom-up, a bit per box; every implied
+	// connection is found before any is removed, which is safe because removing
+	// them all leaves what is below each box as it was.
+	// ============================================================================
+	bool GraphicalHypergraph::removeImpliedConnections() {
+		std::unordered_map<const Node*, size_t> number;
+		for (const auto& n : all_nodes_)
+			if (!n->isDummy()) number.emplace(n.get(), number.size());
+		using Bits = std::vector<std::uint64_t>;
+		const size_t words = number.size() / 64 + 1;
+		std::vector<Bits> below(number.size(), Bits(words, 0));
+
+		std::vector<std::pair<NodePtr, NodePtr>> implied;
+		for (auto layer = layers_.rbegin(); layer != layers_.rend(); ++layer) {
+			for (const auto& u : layer->second.nodes) {
+				if (u->isDummy()) continue;
+				Bits& mine = below[number.at(u.get())];
+				for (const auto& child : u->getChildren()) {
+					const Bits& theirs = below[number.at(child.get())];
+					for (size_t w = 0; w < words; ++w) mine[w] |= theirs[w];
+				}
+				// mine: what is below u through some child, without its children.
+				for (const auto& child : u->getChildren()) {
+					const size_t k = number.at(child.get());
+					if (mine[k / 64] >> (k % 64) & 1) implied.emplace_back(u, child);
+				}
+				for (const auto& child : u->getChildren()) {
+					const size_t k = number.at(child.get());
+					mine[k / 64] |= std::uint64_t{ 1 } << (k % 64);
+				}
+			}
+		}
+		if (implied.empty()) return false;
+
+		// The dummies change: the drawing no longer matches the lines.
+		layer_layout_.clear();
+		node_layout_.clear();
+		edge_layout_.clear();
+		for (const auto& [parent, child] : implied) removeConnection(parent, child);
+		return true;
 	}
 
 	// ============================================================================
@@ -827,9 +930,15 @@ namespace hypergraph_logic {
 
 		// Each dummy: the segment that reaches it and the one that leaves it.
 		std::unordered_map<const Node*, const Hyperedge*> into_dummy, out_of_dummy;
+		// Each connection (a source to a target) is drawn by one line only: with two,
+		// removing it would leave the other drawn with no link behind it.
+		std::set<std::pair<const Node*, const Node*>> connections;
 		for (const auto& [orig, segments] : all_hyperedges_) {
 			checkEnds(*orig);
 			if (orig->isSegment()) fail("segment listed as a line");
+			for (const auto& s : orig->getSources())
+				for (const auto& t : orig->getTargets())
+					if (!connections.emplace(s.get(), t.get()).second) fail("connection in two lines");
 			int lowest_source = INT_MIN, highest_target = INT_MAX;
 			for (const auto& s : orig->getSources()) {
 				if (s->isDummy()) fail("line from a dummy");
@@ -847,8 +956,10 @@ namespace hypergraph_logic {
 			if (is_short != registered.count(orig.get()) > 0) fail(is_short ? "short line not registered" : "long line registered");
 			if (is_short != segments.empty()) fail(is_short ? "short line split into segments" : "long line not split");
 
+			std::map<int, const Hyperedge*> by_gap;
 			for (const auto& seg : segments) {
 				checkEnds(*seg);
+				if (!by_gap.emplace(seg->getLayer(), seg.get()).second) fail("line with two segments in a layer gap");
 				if (!seg->isSegment() || seg->getOrigin().lock() != orig) fail("segment of another line");
 				if (!registered.count(seg.get())) fail("segment not registered");
 				for (const auto& s : seg->getSources()) {
@@ -865,6 +976,27 @@ namespace hypergraph_logic {
 					}
 					else if (!orig->containsTarget(t)) fail("segment to a box its line does not end at");
 				}
+			}
+			if (is_short) continue;
+
+			// Split as splitLongEdge does: a segment in every gap from the
+			// shallowest source to the deepest target, each with all the line's
+			// boxes of its two layers, and one dummy in every layer between.
+			int first = INT_MAX, last = INT_MIN;
+			for (const auto& s : orig->getSources()) first = std::min(first, s->getLayer());
+			for (const auto& t : orig->getTargets()) last = std::max(last, t->getLayer());
+			if (static_cast<int>(by_gap.size()) != last - first || by_gap.begin()->first != first || by_gap.rbegin()->first != last - 1)
+				fail("line without a segment in every layer gap it crosses");
+			for (const auto& s : orig->getSources())
+				if (!by_gap.at(s->getLayer())->containsSource(s)) fail("line not drawn from one of its boxes");
+			for (const auto& t : orig->getTargets())
+				if (!by_gap.at(t->getLayer() - 1)->containsTarget(t)) fail("line not drawn to one of its boxes");
+			for (const auto& [gap, seg] : by_gap) {
+				auto dummiesOf = [](const std::vector<NodePtr>& ends) {
+					return std::count_if(ends.begin(), ends.end(), [](const NodePtr& n) { return n->isDummy(); });
+				};
+				if (dummiesOf(seg->getSources()) != (gap > first ? 1 : 0) || dummiesOf(seg->getTargets()) != (gap + 1 < last ? 1 : 0))
+					fail("line not carried by one dummy in every layer between");
 			}
 		}
 		for (const auto& n : all_nodes_) {
@@ -995,8 +1127,44 @@ namespace hypergraph_logic {
 			}
 		}
 
+		// Port assignment only guarantees spaces where there is room for them. In
+		// a layer gap, a box's side has room if its ports and those of the other
+		// row within its width, MIN_VERTICAL_SEP each, take less than half of it.
+		// Measured on random diagrams, those sides never came near the limits
+		// below, with or without the MIP; fuller ones have none.
+		std::unordered_set<const Node*> roomy_below, roomy_above; // their source side, their target side
+		for (const auto& [index, data] : layers_) {
+			const auto below = layers_.find(index + 1);
+			if (below == layers_.end()) continue;
+			auto portsOf = [&](const std::vector<NodePtr>& row, std::vector<Port> NodeLayout::* side) {
+				std::vector<double> xs;
+				for (const auto& n : row)
+					for (const auto& port : node_layout_.at(n.get()).*side) xs.push_back(port.x);
+				std::sort(xs.begin(), xs.end());
+				return xs;
+			};
+			auto findRoomy = [&](const std::vector<NodePtr>& row, std::vector<Port> NodeLayout::* side,
+				const std::vector<double>& across, std::unordered_set<const Node*>& roomy) {
+				for (const auto& n : row) {
+					const NodeLayout& layout = node_layout_.at(n.get());
+					const double half = n->getWidth() / 2.0;
+					const auto from = std::lower_bound(across.begin(), across.end(), layout.x - half);
+					const auto to = std::upper_bound(from, across.end(), layout.x + half);
+					const double lines = static_cast<double>((layout.*side).size()) + static_cast<double>(to - from);
+					if (n->isDummy() || lines * MIN_VERTICAL_SEP < half) roomy.insert(n.get());
+				}
+			};
+			findRoomy(data.nodes, &NodeLayout::source_ports, portsOf(below->second.nodes, &NodeLayout::target_ports), roomy_below);
+			findRoomy(below->second.nodes, &NodeLayout::target_ports, portsOf(data.nodes, &NodeLayout::source_ports), roomy_above);
+		}
+
 		// A real box's lines leave and arrive within its outline (port assignment
-		// keeps them within its width); two on one side never at the same x.
+		// keeps them within its width); two on one side never closer than
+		// MIN_PORT_SPACING (keepPortsApart), nor, where there is room, so close (or
+		// so close to the corner) that they look it: port assignment starts from
+		// an even spacing, w / (k + 1).
+		constexpr double LEAST_OF_EVEN = 0.1;
+		auto evenSpacing = [](const Node& n, size_t ports) { return n.getWidth() / static_cast<double>(ports + 1); };
 		for (const auto& n : all_nodes_) {
 			if (n->isDummy()) continue;
 			const NodeLayout& layout = node_layout_.at(n.get());
@@ -1010,6 +1178,36 @@ namespace hypergraph_logic {
 				std::sort(xs.begin(), xs.end());
 				if (std::adjacent_find(xs.begin(), xs.end(), [&](double l, double r) { return r - l < EPS; }) != xs.end())
 					fail("two ports at the same place");
+				for (size_t i = 1; i < xs.size(); ++i) // every side has the width for this (widenBoxesForTheirLines)
+					if (xs[i] - xs[i - 1] < MIN_PORT_SPACING - 1e-3) fail("ports too close together");
+				const auto& roomy = ports == &layout.source_ports ? roomy_below : roomy_above;
+				if (xs.empty() || !roomy.count(n.get())) continue;
+				const double least = evenSpacing(*n, xs.size()) * LEAST_OF_EVEN - EPS;
+				if (xs.front() - (layout.x - half) < least || layout.x + half - xs.back() < least) fail("port at the corner of its box");
+				for (size_t i = 1; i < xs.size(); ++i)
+					if (xs[i] - xs[i - 1] < least) fail("ports too close together");
+			}
+		}
+
+		// A long line goes through a layer at its dummy's ports: on their side of
+		// the neighbours, block_sep or more from a box and MIN_VERTICAL_SEP or
+		// more from another line (on the same side: above or below the row).
+		for (const auto& [index, data] : layers_) {
+			for (size_t i = 1; i < data.nodes.size(); ++i) {
+				const Node& a = *data.nodes[i - 1];
+				const Node& b = *data.nodes[i];
+				if (!a.isDummy() && !b.isDummy()) continue;
+				const NodeLayout& left = node_layout_.at(const_cast<Node*>(&a));
+				const NodeLayout& right = node_layout_.at(const_cast<Node*>(&b));
+				for (const auto side : { &NodeLayout::source_ports, &NodeLayout::target_ports }) {
+					// A dummy has one port on each side.
+					const double from = a.isDummy() ? (left.*side).front().x : left.x + a.getWidth() / 2.0;
+					const double to = b.isDummy() ? (right.*side).front().x : right.x - b.getWidth() / 2.0;
+					if (a.isDummy() && b.isDummy()) {
+						if (to - from < MIN_VERTICAL_SEP - EPS) fail("lines too close together in layer " + layerText(index));
+					}
+					else if (to - from < settings.block_sep - EPS) fail("line too close to a box in layer " + layerText(index));
+				}
 			}
 		}
 
@@ -1057,6 +1255,35 @@ namespace hypergraph_logic {
 					if (overlap && std::abs(bars[a].y - bars[b].y) < settings.horizontal_sep - EPS)
 						fail("bars on top of each other in layer gap " + layerText(index));
 				}
+
+			// A line comes down from its box to its bar, and another goes down
+			// from its own to its box: where both cross the same heights (the
+			// first bar is the lower one) they must not look like one line. With
+			// room at both boxes, port assignment aims at MIN_VERTICAL_SEP, or the
+			// ports' spacing where that is less; a quarter is under what it leaves.
+			struct Run { const Hyperedge* edge; double x, y, spacing; };
+			std::vector<Run> down_to_bar, down_from_bar;
+			auto gather = [&](const std::vector<NodePtr>& row, std::vector<Port> NodeLayout::* side,
+				const std::unordered_set<const Node*>& roomy, std::vector<Run>& runs) {
+				for (const auto& n : row) {
+					if (!roomy.count(n.get())) continue;
+					const auto& ports = node_layout_.at(n.get()).*side;
+					const double spacing = n->isDummy() ? MIN_VERTICAL_SEP : std::min(MIN_VERTICAL_SEP, evenSpacing(*n, ports.size()));
+					for (const auto& port : ports) runs.push_back({ port.edge, port.x, edge_layout_.at(port.edge), spacing });
+				}
+			};
+			gather(data.nodes, &NodeLayout::source_ports, roomy_below, down_to_bar);
+			gather(below->second.nodes, &NodeLayout::target_ports, roomy_above, down_from_bar);
+			std::sort(down_from_bar.begin(), down_from_bar.end(), [](const Run& l, const Run& r) { return l.x < r.x; });
+			for (const Run& a : down_to_bar) {
+				auto b = std::lower_bound(down_from_bar.begin(), down_from_bar.end(), a.x - MIN_VERTICAL_SEP,
+					[](const Run& run, double x) { return run.x < x; });
+				for (; b != down_from_bar.end() && b->x <= a.x + MIN_VERTICAL_SEP; ++b) {
+					if (a.edge == b->edge || a.y >= b->y - EPS) continue;
+					if (std::abs(a.x - b->x) < std::min(a.spacing, b->spacing) / 4.0 - EPS)
+						fail("two lines on top of each other in layer gap " + layerText(index));
+				}
+			}
 		}
 		}
 		catch (const std::string& what) { return what; }

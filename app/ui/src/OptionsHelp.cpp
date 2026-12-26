@@ -26,6 +26,7 @@
 #include <QScreen>
 #include <QScrollArea>
 #include <QScrollBar>
+#include <QStyle>
 #include <QTimer>
 #include <QVBoxLayout>
 #include <QWidgetAction>
@@ -310,7 +311,10 @@ namespace ui::help {
                                         "cambian aquí, no en el esquema.")),
                     picture(pic("resizeBox", 4), Tr::tr("Un hogar con la línea de su banda negra bajo el ratón.")),
                     note(Tr::tr("El ancho va de 40 a 400 píxeles y el alto de 30 a 300. La caja no crece sola con "
-                                        "el texto: si no cabe, se desplaza con la rueda del ratón. Al fusionar dos cajas "
+                                        "el texto: si no cabe, se desplaza con la rueda del ratón o con su barra. Sí se "
+                                        "ensancha sola cuando le llegan o salen de ella tantas conexiones que no caben "
+                                        "separadas (en una caja de 100, a partir de 15), y vuelve a su ancho al quitarlas. "
+                                        "Al fusionar dos cajas "
                                         "puedes quedarte con el tamaño de cualquiera de ellas. Con <b>Ctrl+Z</b> se deshace.")),
                 },
                 Tr::tr("tamaño redimensionar ancho alto agrandar ampliar estrechar encoger bordes tiradores píxeles "
@@ -903,6 +907,12 @@ namespace ui::help {
             bool eventFilter(QObject* watched, QEvent* event) override {
                 if (watched != menu_) return QObject::eventFilter(watched, event);
                 if (event->type() == QEvent::Show) place();
+                // A menu taller than the screen scrolls (by the wheel, the keys or
+                // its arrows), and is repainted each time: the buttons follow.
+                if (event->type() == QEvent::Paint && !place_pending_) {
+                    place_pending_ = true;
+                    QTimer::singleShot(0, this, [this] { place_pending_ = false; place(); });
+                }
                 // While a submenu is open it takes every click, and hands the
                 // presses on this menu to the menu itself (not the releases),
                 // never to a "?" on it (the one of the submenu's own option,
@@ -920,9 +930,23 @@ namespace ui::help {
 
         private:
             void place() {
+                if (!menu_->isVisible()) return;
+                // Scrolled, the options under the arrows at its ends are out of sight.
+                int top = 0, bottom = menu_->height();
+                if (menu_->height() < menu_->sizeHint().height()) {
+                    const int scroller = menu_->style()->pixelMetric(QStyle::PM_MenuScrollerHeight, nullptr, menu_);
+                    top += scroller;
+                    bottom -= scroller;
+                }
                 for (const auto& [action, topic] : entries_) {
                     const QRect r = menu_->actionGeometry(action);
                     if (r.isEmpty()) continue;
+                    const bool in_sight = r.top() >= top && r.bottom() <= bottom;
+                    if (!in_sight) {
+                        if (auto it = buttons_.find(action); it != buttons_.end()) it->second->hide();
+                        if (auto it = chevrons_.find(action); it != chevrons_.end()) it->second->hide();
+                        continue;
+                    }
                     auto*& button = buttons_[action];
                     if (!button) {
                         button = new OptionHelpButton(menu_);
@@ -955,6 +979,7 @@ namespace ui::help {
             QPointer<QWidget> parent_;
             std::map<QAction*, OptionHelpButton*> buttons_;
             std::map<QAction*, SubmenuChevron*> chevrons_;
+            bool place_pending_ = false;
         };
 
         // ============================================================================
@@ -1163,8 +1188,7 @@ QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: trans
 
             void setVisible(bool visible) override {
                 if (visible && !isVisible())
-                    if (QWidget* host = parentWidget() ? parentWidget()->window() : nullptr)
-                        move(host->geometry().center() - rect().center());
+                    move(dialogs::placeOnScreen(size(), parentWidget())); // whole on the screen
                 QDialog::setVisible(visible);
             }
 

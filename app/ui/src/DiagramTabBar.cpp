@@ -229,8 +229,15 @@ QScrollBar::add-page, QScrollBar::sub-page { background: none; }
     }
 
     void DiagramTabBar::startRename(int index) {
-        if (index >= 0 && index < static_cast<int>(tabs_.size()))
-            tabs_[index]->startRename();
+        if (index < 0 || index >= static_cast<int>(tabs_.size())) return;
+        // Esquema › Renombrar may find the tab scrolled out of sight: its
+        // field is brought into view, not typed into unseen.
+        revealLater(tabs_[index]);
+        tabs_[index]->startRename();
+    }
+
+    void DiagramTabBar::finishRename() {
+        for (DiagramTabWidget* tab : tabs_) tab->finishRename(true);
     }
 
     void DiagramTabBar::setJointScene(QGraphicsScene* scene) {
