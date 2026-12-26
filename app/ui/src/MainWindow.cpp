@@ -1973,6 +1973,11 @@ QLabel#what { color: #3A4050; }
         action_actualizaciones_->setVisible(static_cast<bool>(update_checker_));
     }
 
+    bool MainWindow::midOperation() const {
+        const DiagramScene* scene = activeScene();
+        return scene && (scene->isMovingPiece() || scene->isInteractionPending());
+    }
+
     bool MainWindow::prepareToCloseForUpdate() {
         // With a dialog open (the crossings' progress, whose worker is editing
         // the project; a box's properties; a menu) the project is not asked

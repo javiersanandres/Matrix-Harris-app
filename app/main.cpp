@@ -54,6 +54,7 @@ int main(int argc, char* argv[]) {
         QObject::connect(w, &ui::MainWindow::replaced, w, [&window, &follow](ui::MainWindow* next) {
             window = next;
             updates::follow(*next);
+            updates::allowOffers(); // the startup check went with the other window
             follow(next);
         });
     };
@@ -75,6 +76,7 @@ int main(int argc, char* argv[]) {
         if (silenced == ui::gurobi::Notice::Install) window->pointToHelpEntry(Entry::GurobiInstall);
         if (silenced == ui::gurobi::Notice::License) window->pointToHelpEntry(Entry::GurobiLicense);
         window->startTutorialIfFirstRun(force_tutorial);
+        updates::allowOffers();
     });
 
     // Checks for a newer version (at most once a day) once the window is up;

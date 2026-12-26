@@ -24,6 +24,7 @@ add_executable(app_logic_tests
     test_export.cpp
     test_shown_names.cpp
     test_window_details.cpp
+    test_update_flow.cpp
 )
 
 target_include_directories(app_logic_tests

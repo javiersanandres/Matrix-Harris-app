@@ -31,6 +31,8 @@ target_sources(ui_lib
         SettingsWidgets.cpp
         BusySpinner.cpp
         MinimizingProgressDialog.cpp
+        ProgressTrack.cpp
+        UpdateFlow.cpp
         HelpButton.cpp
         FocusRing.cpp
         HoverPopup.cpp
@@ -68,6 +70,8 @@ target_sources(ui_lib
             ../include/NodeVisuals.h
             ../include/NodeEditorWidgets.h
             ../include/MinimizingProgressDialog.h
+            ../include/ProgressTrack.h
+            ../include/UpdateFlow.h
             ../include/BusySpinner.h
             ../include/HelpButton.h
             ../include/FocusRing.h

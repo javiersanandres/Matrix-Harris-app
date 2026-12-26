@@ -1,0 +1,3 @@
+# What make_release.ps1 leaves here (the installer goes to the GitHub release).
+deploy/
+Output/

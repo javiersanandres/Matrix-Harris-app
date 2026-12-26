@@ -3614,5 +3614,125 @@ Developed by Javier San Andrés.
         <source>«%1» tiene cambios sin guardar. Si continúas sin guardarlos, se perderán.</source>
         <translation>“%1” has unsaved changes. If you continue without saving them, they will be lost.</translation>
     </message>
+    <message>
+        <source>%1 MB</source>
+        <translation>%1 MB</translation>
+    </message>
+    <message>
+        <source>Buscando actualizaciones</source>
+        <translation>Checking for updates</translation>
+    </message>
+    <message>
+        <source>Comprobando si hay una versión nueva…</source>
+        <translation>Seeing whether there is a new version…</translation>
+    </message>
+    <message>
+        <source>Tienes la última versión</source>
+        <translation>You have the latest version</translation>
+    </message>
+    <message>
+        <source>Taller Matrix Harris %1 es la versión más reciente.</source>
+        <translation>Taller Matrix Harris %1 is the latest version.</translation>
+    </message>
+    <message>
+        <source>Hay una versión nueva</source>
+        <translation>There is a new version</translation>
+    </message>
+    <message>
+        <source>Taller Matrix Harris %1 ya está disponible. Ahora tienes la versión %2.</source>
+        <translation>Taller Matrix Harris %1 is now available. You have version %2.</translation>
+    </message>
+    <message>
+        <source>Es una actualización importante: te recomendamos instalarla.</source>
+        <translation>It is an important update: we recommend installing it.</translation>
+    </message>
+    <message>
+        <source>Novedades</source>
+        <translation>What’s new</translation>
+    </message>
+    <message>
+        <source>Omitir esta versión</source>
+        <translation>Skip this version</translation>
+    </message>
+    <message>
+        <source>Más tarde</source>
+        <translation>Later</translation>
+    </message>
+    <message>
+        <source>Abrir la página</source>
+        <translation>Open the page</translation>
+    </message>
+    <message>
+        <source>Descargando la versión %1</source>
+        <translation>Downloading version %1</translation>
+    </message>
+    <message>
+        <source>Puedes seguir trabajando mientras tanto: te avisaremos cuando esté lista para instalarse.</source>
+        <translation>You can keep working in the meantime: we will let you know when it is ready to install.</translation>
+    </message>
+    <message>
+        <source>Seguir trabajando</source>
+        <translation>Keep working</translation>
+    </message>
+    <message>
+        <source>Comprobando el instalador…</source>
+        <translation>Checking the installer…</translation>
+    </message>
+    <message>
+        <source>Conectando…</source>
+        <translation>Connecting…</translation>
+    </message>
+    <message>
+        <source>La versión %1 está lista para instalarse</source>
+        <translation>Version %1 is ready to install</translation>
+    </message>
+    <message>
+        <source>La aplicación se cerrará, se actualizará y se volverá a abrir. Si tienes cambios sin guardar, antes te preguntará qué hacer con ellos.
+
+También puedes instalarla más tarde desde Ayuda › Buscar actualizaciones…</source>
+        <translation>The app will close, update and open again. If you have unsaved changes, it will first ask what to do with them.
+
+You can also install it later from Help › Check for Updates…</translation>
+    </message>
+    <message>
+        <source>Instalar ahora</source>
+        <translation>Install now</translation>
+    </message>
+    <message>
+        <source>No se han podido buscar actualizaciones</source>
+        <translation>Could not check for updates</translation>
+    </message>
+    <message>
+        <source>Comprueba la conexión a Internet e inténtalo de nuevo más tarde.</source>
+        <translation>Check your Internet connection and try again later.</translation>
+    </message>
+    <message>
+        <source>No se ha podido descargar la versión nueva</source>
+        <translation>Could not download the new version</translation>
+    </message>
+    <message>
+        <source>Comprueba la conexión a Internet y que quede espacio en el disco. No se ha cambiado nada en la aplicación.</source>
+        <translation>Check your Internet connection and that there is space left on the disk. Nothing in the app has changed.</translation>
+    </message>
+    <message>
+        <source>Reintentar</source>
+        <translation>Try again</translation>
+    </message>
+    <message>
+        <source>El instalador descargado no es de fiar</source>
+        <translation>The downloaded installer cannot be trusted</translation>
+    </message>
+    <message>
+        <source>No lleva la firma del autor de la aplicación: puede haberse dañado al descargarse o haber sido modificado. Se ha borrado sin abrirlo y no se ha cambiado nada en la aplicación.</source>
+        <translation>It is not signed by the author of the app: it may have been damaged while downloading, or altered. It has been deleted without opening it, and nothing in the app has changed.</translation>
+    </message>
+    <message>
+        <source>No se ha podido iniciar la instalación</source>
+        <translation>Could not start the installation</translation>
+    </message>
+    <message>
+        <source>No se ha cambiado nada en la aplicación y puedes seguir trabajando. Para intentarlo de nuevo, elige Ayuda › Buscar actualizaciones…</source>
+        <translation>Nothing in the app has changed and you can keep working. To try again, choose Help › Check for Updates…</translation>
+    </message>
 </context>
 </TS>

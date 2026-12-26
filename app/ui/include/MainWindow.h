@@ -98,6 +98,14 @@ namespace ui {
         // closing, and if the user goes on, the window will close without asking
         // again. False if the user cancelled, or if a dialog or menu is open.
         bool prepareToCloseForUpdate();
+        // The installer did not start after all: closing asks again.
+        void updateDidNotStart() { closing_for_update_ = false; }
+
+        // Whether the introductory tour is on.
+        bool touring() const { return tutorial_running_; }
+        // Whether a block is following the mouse, or a second box is waited for:
+        // the next click ends what the user began.
+        bool midOperation() const;
 
         // Windows (or the desktop) is logging off, restarting or shutting down
         // and asks whether it may: asks about unsaved changes as when closing.
