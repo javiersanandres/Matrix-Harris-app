@@ -4,7 +4,13 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Taller Matrix Harris</title>
-  <meta name="description" content="Crea, organiza y une matrices Harris con un dibujo automático claro. Descarga gratuita para Windows.">
+  <meta name="description" content="Crea, organiza y une matrices Harris que se dibujan solas. Aplicación gratuita y de código abierto para Windows.">
+  <meta property="og:type" content="website">
+  <meta property="og:title" content="Taller Matrix Harris">
+  <meta property="og:description" content="Tú dices qué unidad está sobre cuál y la matriz Harris se dibuja sola. Gratis y de código abierto.">
+  <meta property="og:image" content="https://javiersanandres.github.io/Matrix-Harris-app/captura.png">
+  <meta property="og:url" content="https://javiersanandres.github.io/Matrix-Harris-app/">
+  <meta name="twitter:card" content="summary_large_image">
   <link rel="icon" type="image/png" href="favicon.png">
   <style>
     :root {
@@ -86,6 +92,23 @@
     .shot .bar img { width: 16px; height: 16px; }
     .shot > img { display: block; width: 100%; height: auto; background: #fff; }
 
+    .shot.demo { margin: 0 auto; max-width: 880px; }
+
+    .link { display: inline-block; margin: 0 0 0 18px; color: #fff; font-weight: 600; }
+    @media (max-width: 520px) { .link { display: block; margin: 18px 0 0; } }
+
+    /* ── Two pictures side by side ────────────────────────────────── */
+    .pair { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 16px; }
+    .pair figure {
+      margin: 0; padding: 16px;
+      background: var(--card); border: 1px solid var(--line); border-radius: 14px;
+      display: flex; flex-direction: column;
+    }
+    .pair .picture { flex: 1; display: grid; place-items: center; background: #fff; border-radius: 10px; padding: 10px; }
+    .pair img { display: block; max-width: 100%; height: auto; max-height: 440px; }
+    .pair figcaption { margin-top: 12px; color: var(--ink-soft); font-size: .95rem; }
+    .pair figcaption b { color: var(--ink); }
+
     /* ── Sections ─────────────────────────────────────────────────── */
     section { padding: 64px 0 8px; }
     h2 { font-size: 1.7rem; margin: 0 0 8px; letter-spacing: -.3px; }
@@ -149,24 +172,34 @@
   <div class="wrap">
     <img class="logo" src="icon.png" alt="">
     <h1>Taller Matrix Harris</h1>
-    <p class="tagline">Crea, organiza y une matrices Harris con un dibujo automático, claro y con los mínimos cruces.</p>
+    <p class="tagline">Tú dices qué unidad está sobre cuál. La matriz Harris se dibuja sola, clara y con los mínimos cruces.</p>
     <a class="download" id="download" href="https://github.com/javiersanandres/Matrix-Harris-app/releases/latest">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12"/><path d="m6 10 6 6 6-6"/><path d="M4 20h16"/></svg>
       Descargar para Windows
     </a>
-    <div class="meta" id="meta"> Windows 10 y 11 (64 bits)</div>
+    <a class="link" href="#demo">Mira cómo funciona</a>
+    <div class="meta" id="meta">Windows 10 y 11 (64 bits)</div>
+    <div class="meta">Gratis y de código abierto · En español e inglés</div>
   </div>
 </header>
 
 <div class="wrap">
   <div class="shot">
     <div class="bar"><img src="favicon.png" alt="">Yacimiento — Taller Matrix Harris</div>
-    <img src="captura.png" alt="Ventana de Taller Matrix Harris con una matriz Harris de doce unidades estratigráficas" width="1600" height="1000">
+    <img src="captura.png" alt="Ventana de Taller Matrix Harris con las matrices de dos zonas unidas en un esquema conjunto" width="1475" height="950">
   </div>
+
+  <section id="demo">
+    <h2>Deja de redibujar tu matriz</h2>
+    <p class="lead">Dibujar una matriz Harris a mano es lento, y una sola unidad nueva puede obligarte a empezar otra vez. Aquí la añades y todo se recoloca solo.</p>
+    <div class="shot demo">
+      <img src="construccion.gif" alt="Una matriz Harris que se dibuja sola a medida que se añaden unidades" width="880" height="567" loading="lazy">
+    </div>
+  </section>
 
   <section>
     <h2>Todo lo que necesitas para tus matrices</h2>
-    <p class="lead">Dibujar una matriz Harris a mano es lento y cada cambio obliga a rehacerla. Aquí solo dices qué unidad está sobre cual y el dibujo se reorganiza solo.</p>
+    <p class="lead">Desde el primer estrato hasta la lámina de tu memoria, en una sola aplicación.</p>
     <div class="grid">
       <div class="card">
         <div class="icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="2" width="8" height="5" rx="1"/><rect x="2" y="17" width="8" height="5" rx="1"/><rect x="14" y="17" width="8" height="5" rx="1"/><path d="M12 7v5M6 12h12M6 12v5M18 12v5"/></svg></div>
@@ -181,7 +214,7 @@
       <div class="card">
         <div class="icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 9l-3 3 3 3M9 5l3-3 3 3M15 19l-3 3-3-3M19 9l3 3-3 3M2 12h20M12 2v20"/></svg></div>
         <h3>Edición directa</h3>
-        <p>Crea, conecta y fusiona unidades y también arrastra cajas o bloques enteros con el ratón.</p>
+        <p>Crea, conecta y fusiona unidades, y arrastra cajas o bloques enteros con el ratón. Todo se puede deshacer.</p>
       </div>
       <div class="card">
         <div class="icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="8" width="13" height="13" rx="2"/><path d="M4 16V5a1 1 0 0 1 1-1h11"/></svg></div>
@@ -191,13 +224,28 @@
       <div class="card">
         <div class="icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z"/><path d="M14 3v6h6M12 18v-6M9 15l3 3 3-3"/></svg></div>
         <h3>Exporta</h3>
-        <p>Guarda cada esquema como imagen, o el proyecto entero en PDF, listo para tu memoria o informe.</p>
+        <p>Guarda cada esquema como imagen o PDF, o el proyecto entero en PDF, listo para tu memoria o informe.</p>
       </div>
       <div class="card">
         <div class="icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-3-6.7L21 8"/><path d="M21 3v5h-5"/></svg></div>
         <h3>Siempre al día</h3>
         <p>La aplicación avisa cuando hay una versión nueva y se actualiza sola, sin volver a esta página.</p>
       </div>
+    </div>
+  </section>
+
+  <section>
+    <h2>Pensada para arqueología</h2>
+    <p class="lead">Hogares con su banda de cenizas, estratos quemados, unidades equivalentes y conexiones hipotéticas en línea discontinua.</p>
+    <div class="pair">
+      <figure>
+        <div class="picture"><img src="menu.png" alt="Menú de una caja con todas sus opciones" loading="lazy"></div>
+        <figcaption><b>Todo a un clic derecho.</b> Cada opción tiene su propia ayuda con imágenes.</figcaption>
+      </figure>
+      <figure>
+        <div class="picture"><img src="propiedades.png" alt="Ventana con la forma, los colores y el estado de una caja" loading="lazy"></div>
+        <figcaption><b>A tu gusto.</b> Forma, colores, letra y tamaño, para una caja o para todo el proyecto.</figcaption>
+      </figure>
     </div>
   </section>
 
@@ -213,14 +261,21 @@
       <b>Opcional: Gurobi.</b> La aplicación funciona sin instalar nada más. Con el optimizador Gurobi, gratuito para estudiantes y personal universitario, funciona de forma más rápida. La propia aplicación explica cómo instalarlo en el menú Ayuda.
     </div>
   </section>
+
+  <section>
+    <h2>Gratis y de código abierto</h2>
+    <p class="lead">Puedes usarla, estudiarla y mejorarla con la licencia GPL 3. Si echas algo en falta en tu excavación, <a href="https://github.com/javiersanandres/Matrix-Harris-app/issues">cuéntamelo</a>. Y si te ahorra tiempo, una estrella en <a href="https://github.com/javiersanandres/Matrix-Harris-app">GitHub</a> ayuda a que otras personas la encuentren.</p>
+  </section>
 </div>
 
 <footer>
   <div class="wrap">
-    Taller Matrix Harris · Trabajo de Fin de Grado, Universidad Autónoma de Madrid · Javier San Andrés de Pedro<br>
+    © 2026 Javier San Andrés de Pedro · Nació como Trabajo de Fin de Grado en la Universidad Autónoma de Madrid<br>
     <a href="https://github.com/javiersanandres/Matrix-Harris-app">Código fuente</a> ·
     <a href="https://github.com/javiersanandres/Matrix-Harris-app/releases">Todas las versiones</a> ·
-    <a href="https://github.com/javiersanandres/Matrix-Harris-app/issues">Informar de un problema</a>
+    <a href="https://github.com/javiersanandres/Matrix-Harris-app/issues">Informar de un problema</a> ·
+    <a href="https://github.com/javiersanandres/Matrix-Harris-app/blob/main/LICENSE">Licencia GPL 3</a> ·
+    <a href="https://github.com/javiersanandres/Matrix-Harris-app/blob/main/THIRD_PARTY_NOTICES.md">Qt y otras bibliotecas</a>
   </div>
 </footer>
 
