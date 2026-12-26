@@ -50,6 +50,7 @@
 #include <QTimer>
 #include <QWindow>
 #include <QElapsedTimer>
+#include <QPushButton>
 #include <QVBoxLayout>
 #include <QWidget>
 
@@ -1811,7 +1812,18 @@ QLabel#what { color: #3A4050; }
             "Herramienta para crear, organizar y dibujar esquemas Matrix Harris, "
             "así como cualquier otro tipo de esquema jerárquico, "
             "con un dibujo automático que minimiza los cruces.\n\n"
-            "Desarrollado por Javier San Andrés.\n").arg(QCoreApplication::applicationVersion()));
+            "© 2026 Javier San Andrés. Es software libre con la licencia GPL 3 y se ofrece "
+            "sin ninguna garantía.\n\n"
+            "Usa Qt, © The Qt Company Ltd. y otros colaboradores, con la licencia LGPL 3, "
+            "además de HiGHS, JSON for Modern C++, WinSparkle y Expat.\n")
+            .arg(QCoreApplication::applicationVersion()));
+        // The installer leaves the texts next to the app (make_release.ps1).
+        QPushButton* licenses = dlg.addActionButton(Tr::tr("Ver licencias"), StyledDialog::ButtonStyle::Secondary);
+        connect(licenses, &QPushButton::clicked, &dlg, [] {
+            const QString folder = QCoreApplication::applicationDirPath() + QStringLiteral("/licenses");
+            QDesktopServices::openUrl(QFileInfo(folder).isDir() ? QUrl::fromLocalFile(folder)
+                : QUrl(QStringLiteral("https://github.com/javiersanandres/Matrix-Harris-app/blob/main/THIRD_PARTY_NOTICES.md")));
+        });
         dlg.addButton(Tr::tr("Cerrar"), 0, StyledDialog::ButtonStyle::Primary, true, true);
         dlg.exec();
     }

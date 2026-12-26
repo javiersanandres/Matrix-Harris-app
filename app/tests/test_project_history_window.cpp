@@ -1,11 +1,15 @@
 #include <gtest/gtest.h>
 
+#include "AppDialogs.h"
 #include "DiagramTabBar.h"
 #include "MainWindow.h"
 #include "Project.h"
 
 #include <QAction>
 #include <QApplication>
+#include <QLabel>
+#include <QPushButton>
+#include <QTimer>
 
 using app_logic::Project;
 
@@ -74,4 +78,26 @@ TEST(ProjectHistoryWindow, SettingsHaveTheirShortcut) {
     QAction* settings = actionWithShortcut(window, QStringLiteral("Ctrl+Alt+S"));
     ASSERT_TRUE(settings);
     EXPECT_EQ(settings->text(), QStringLiteral("Ajustes del proyecto…"));
+}
+
+// "Acerca de" has the notices that the GPL and the LGPL ask for: whose the app
+// and Qt are, their licenses, and where to read them.
+TEST(AboutWindow, ShowsTheLicenses) {
+    ensureApplication();
+    ui::MainWindow window(Project("P"));
+    QAction* about = actionNamed(window, QStringLiteral("Acerca de Taller Matrix Harris"));
+    ASSERT_TRUE(about);
+    QString text, buttons;
+    QTimer::singleShot(0, &window, [&] {
+        QWidget* dialog = QApplication::activeModalWidget();
+        if (!dialog) return;
+        for (const QLabel* label : dialog->findChildren<QLabel*>()) text += label->text();
+        for (const QPushButton* button : dialog->findChildren<QPushButton*>()) buttons += button->text() + '|';
+        dialog->close();
+    });
+    about->trigger();
+    for (const char* notice : { "© 2026 Javier San Andrés", "GPL 3", "sin ninguna garantía",
+                                "© The Qt Company Ltd.", "LGPL 3", "HiGHS" })
+        EXPECT_TRUE(text.contains(QString::fromUtf8(notice))) << notice;
+    EXPECT_TRUE(buttons.contains(QStringLiteral("Ver licencias"))) << buttons.toStdString();
 }

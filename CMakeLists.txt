@@ -1,7 +1,7 @@
 ﻿cmake_minimum_required(VERSION 3.10)
 
 project(Matrix-Harris-app 
-    VERSION 1.0.0 
+    VERSION 1.1.0 
     LANGUAGES CXX
     DESCRIPTION "A hierarchical hypergraph visualization and manipulation tool"
 )
@@ -32,6 +32,11 @@ endif()
 
 option(BUILD_TESTING "Enable tests" ON)
 option(BUILD_GRAPHICAL_ENGINE "Build graphical engine" OFF)
+
+# Where Qt is (the open-source edition). Only written here: every folder that
+# looks for Qt gets it, whatever the system's PATH says, and the release script
+# takes Qt from wherever the build found it.
+list(APPEND CMAKE_PREFIX_PATH "C:/Qt/6.12.1/msvc2022_64")
 
 # ============================================================================
 # Testing

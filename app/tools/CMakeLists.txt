@@ -11,6 +11,12 @@ add_executable(capture_pictures EXCLUDE_FROM_ALL capture_pictures.cpp)
 target_link_libraries(capture_pictures PRIVATE ui_lib)
 set_target_properties(capture_pictures PROPERTIES AUTOMOC ON)
 
+#   capture_showcase   takes the pictures of the README (docs/) and of the
+#                      download page: capture_showcase <output folder> [--lang=en]
+add_executable(capture_showcase EXCLUDE_FROM_ALL capture_showcase.cpp)
+target_link_libraries(capture_showcase PRIVATE ui_lib)
+set_target_properties(capture_showcase PROPERTIES AUTOMOC ON)
+
 #   record_construction  builds the UE XI matrix step by step and writes the
 #                        frames of a video of it, plus a picture per step:
 #                        record_construction <output folder> [--size=WxH]

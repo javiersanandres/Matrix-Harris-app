@@ -1,43 +1,111 @@
+<div align="center">
+
+<img src="docs/images/icon.png" alt="" width="110">
+
 # Taller Matrix Harris
 
-A desktop application for creating, editing and automatically laying out **Harris Matrix diagrams**, developed as a Computer Science Engineering thesis (TFG) at Universidad Autónoma de Madrid.
+**Draw Harris matrices without drawing them.**<br>
+You say what lies above what. The app works out the layout, every time.
 
-## What is a Harris Matrix?
+[![Latest release](https://img.shields.io/github/v/release/javiersanandres/Matrix-Harris-app?color=6366F1&label=release)](https://github.com/javiersanandres/Matrix-Harris-app/releases/latest)
+[![License: GPL v3](https://img.shields.io/badge/license-GPL%20v3-8B5CF6)](LICENSE)
+![Windows 10 and 11](https://img.shields.io/badge/Windows-10%20%7C%2011-6366F1)
+![English and Spanish](https://img.shields.io/badge/languages-English%20%7C%20Espa%C3%B1ol-8B5CF6)
 
-A Harris Matrix is a stratigraphic recording method, devised by archaeologist Edward Cecil Harris, used to organize and visualize the chronological and depositional relationships between the stratigraphic units identified during an archaeological excavation. It shows which layers of sediment lie above, below, or alongside others, letting archaeologists reconstruct the temporal sequence of events at a site.
+### [⬇ Download for Windows](https://github.com/javiersanandres/Matrix-Harris-app/releases/latest)&nbsp;&nbsp;·&nbsp;&nbsp;[Website (Spanish)](https://javiersanandres.github.io/Matrix-Harris-app/)
 
-## The problem
+Free and open source. No account, no administrator rights.
 
-Drawing Harris Matrix diagrams by hand is slow and error-prone, especially for large or complex excavations. The difficulty becomes particularly acute when a research team excavates several separate areas of the same site and later needs to **merge** the individual diagrams into a single, coherent global picture (for example, when the same volcanic ash layer appears in different excavation zones and must be linked across them). No existing tool properly supported this merging workflow, which motivated the development of this application. Also, I have been unable to find any application which automates the creation of hierarchical hypergraphs (or DAGs) with orthogonal routing, this would be the first one.
+<img src="docs/images/window.png" alt="The app showing two excavation areas joined in one Harris matrix" width="900">
 
-## What this application does
+</div>
 
-Taller Matrix Harris ("Matrix Harris Workshop") lets users interactively build, edit and merge Harris Matrix diagrams while the layout is recalculated automatically after every change, keeping the drawing clear, readable and visually consistent. Concretely, it supports:
+## Stop redrawing your matrix
 
-- Creating and managing multiple diagrams within a project, plus a special **joint diagram** where individual diagrams can be combined side by side and connected to one another.
-- Creating, renaming, deleting and merging stratigraphic units (nodes), as well as creating and editing the relationships between them (hyperedges), including operations such as adding a new parent/child, inserting a node inside an existing connection, or adding extra origins/destinations to a connection.
-- Automatic, real-time recalculation of the diagram's visual layout after every edit, with manual "minimize crossings" and node-repositioning controls available to the user.
-- Undo/redo of every editing operation.
-- Saving and loading complete projects (all diagrams plus the joint diagram) to and from disk.
+A [Harris matrix](https://en.wikipedia.org/wiki/Harris_matrix) records which layer, wall, pit or hearth of an excavation lies above which other, so that the history of the site can be read from top to bottom. Drawing one by hand is slow, and a single new stratigraphic unit can force you to start again. Joining the matrices of several areas is worse still.
 
-## The underlying problem, in computer-science terms
+Here you add a unit and everything moves into place by itself:
 
-Behind the archaeological terminology, a Harris Matrix is formally a **dynamic, hierarchical, directed hypergraph with orthogonal hyperedge routing**:
+<div align="center">
+<img src="docs/images/building.gif" alt="A Harris matrix laying itself out as units are added" width="820">
+</div>
 
-- It is a **hypergraph** rather than a plain graph because a single stratigraphic relationship can connect several origin units to several destination units at once (ordinary binary edges cannot express this).
-- It is **hierarchical**: nodes are organized into layers according to stratigraphic depth, and every hyperedge points strictly from a shallower layer to a deeper one.
-- Its hyperedges must be drawn with **orthogonal routing through ports**: connections are made of horizontal and vertical segments only, attached to fixed connection points (ports) on the top/bottom of each node box, without overlaps between segments.
+## What you can do
 
-Producing a clear, automatically-updated drawing that respects all of this is a much harder problem than it looks: each of the required sub-problems — ordering nodes to minimize edge crossings, assigning horizontal coordinates, ordering and routing hyperedges, assigning ports, and avoiding overlaps — is individually NP-hard. The application solves this by adapting and extending a layout pipeline based on heuristics and classical graph-drawing algorithms (including a global sifting-based crossing minimization, the Brandes–Köpf horizontal coordinate assignment algorithm, and a mixed-integer program for hyperedge ordering), tuned to work incrementally so the diagram can be updated smoothly as the user edits it, instead of being recomputed from scratch every time.
+| | |
+|---|---|
+| ✨ **Automatic drawing** | Boxes and connections rearrange themselves after every change, with straight lines and right angles. One click minimizes the crossings. |
+| 🧩 **Join whole areas** | Draw each area in its own diagram, then bring them together in a joint one and connect the units they share. |
+| ⛏️ **Made for archaeology** | Hearths with their band of ash, burnt layers, equivalent units, uncertain connections drawn as dashed lines. |
+| 🖱️ **Direct editing** | Drag boxes or entire blocks, resize them, merge units, insert one in the middle of a connection. |
+| 🎨 **Your style** | Shapes, colours, fonts, sizes and spacing, for one box or for the entire project. |
+| ↩️ **Nothing is lost** | Undo and redo any change to a diagram or to the project. |
+| 📋 **Copy and paste** | Take blocks or complete diagrams to another project, even between two windows. |
+| 📄 **Ready for your report** | Export a diagram as PNG, JPEG or PDF, or the entire project as PDF. |
+| 🔄 **Always up to date** | The app tells you when there is a new version, checks its signature and installs it. |
 
-## Project structure
+<table>
+<tr>
+<td width="50%" align="center"><img src="app/ui/resources/en/tutorial/box_menu.png" alt="The menu of a box, with every operation"><br><sub>Everything is one right click away, with illustrated help for each option</sub></td>
+<td width="50%" align="center"><img src="app/ui/resources/en/tutorial/properties.png" alt="The dialog with a box's shape, colours and state"><br><sub>Shape, colours, hearths and size, with a live preview</sub></td>
+</tr>
+</table>
 
-The codebase is split into clearly separated layers:
+## Get started
 
-- **`hypergraph_logic/`** — the domain layer: the hierarchical hypergraph data structure, its structural invariants (acyclicity, the Hasse-diagram property, long-edge handling), and the full automatic layout pipeline (crossing minimization, coordinate assignment, port assignment, etc.). This layer has no dependency on the GUI and could in principle be reused by any other front end.
-- **`app/editors/`** — the application layer: editors that expose hypergraph-editing operations together with persistence (JSON serialization) and the transactional undo/redo mechanism.
-- **`app/ui/`** — the presentation layer: the Qt-based graphical interface that renders the diagrams and lets the user interact with them.
+1. **[Download the installer](https://github.com/javiersanandres/Matrix-Harris-app/releases/latest)** (the file ending in `-setup.exe`) and open it. If Windows shows "Windows protected your PC", choose *More info* and then *Run anyway*: it appears because the app is still little known.
+2. **Follow the short tour** that opens the first time.
+3. **Right-click the background** and create your first box.
 
-## Project status
+The button at the top right of the window switches between English and Spanish.
 
-This is the result of a university thesis project. A full technical write-up is available as an accompanying PDF document.
+The app needs nothing else. If you have [Gurobi](https://www.gurobi.com/academia/academic-program-and-licenses/), which is free for academic use, the app finds it and uses it to solve large diagrams faster. The *Help* menu explains how to set it up.
+
+## Under the hood
+
+A Harris matrix is a **layered directed hypergraph**: one relationship can join several units above with several units below, so ordinary graph tools fall short. Drawing it well means solving several problems at once, most of them NP-hard:
+
+- **Fewer crossings.** Global sifting finds a good order of the boxes in each layer, and a mixed-integer program improves it.
+- **Straight, compact columns.** Coordinates come from an adaptation of the Brandes–Köpf algorithm.
+- **Orthogonal routing.** Connections use only horizontal and vertical segments, leave each box through their own ports and never overlap. A heuristic orders the horizontal bars, and a mixed-integer program refines the cases it cannot prove optimal.
+- **Stable while you edit.** The diagram is updated from its current state, so your picture of the site doesn't jump around.
+
+The solver is [HiGHS](https://highs.dev), included in the app, or Gurobi if you have it. As far as I know, no other application draws layered hypergraphs with orthogonal routing automatically. If you know of one, please tell me!
+
+### Structure
+
+| Folder | What it holds |
+|---|---|
+| [`hypergraph_logic/`](hypergraph_logic) | The hypergraph, its rules and the entire layout. It doesn't depend on the interface, so it can be reused elsewhere. |
+| [`app/editors/`](app/editors) | Editing operations, undo and redo, and project files (JSON). |
+| [`app/ui/`](app/ui) | The Qt interface. |
+| [`third_party/winsparkle/`](third_party/winsparkle) | The update engine, a modified copy of WinSparkle. |
+
+### Build it yourself
+
+You need Visual Studio with C++, CMake 3.25 or later, Ninja, Git and Qt 6.12 (MSVC 2022, 64-bit). From an *x64 Native Tools* prompt:
+
+```bat
+cmake -S . -B out/build/release -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH=C:/Qt/6.12.1/msvc2022_64
+cmake --build out/build/release --target TallerMatrixHarris app_logic_tests hypergraph_logic_tests
+```
+
+The other libraries are downloaded while configuring. To run the app or the tests, add Qt's `bin` folder to the `PATH`.
+
+## Take part
+
+Is something wrong, or missing for the way you work? [Open an issue](https://github.com/javiersanandres/Matrix-Harris-app/issues). Feedback from real excavations is the most useful of all. And if the app saves you time, a ⭐ helps other people find it.
+
+The project began as a Computer Science thesis at the Universidad Autónoma de Madrid and has grown a good deal since then.
+
+## License
+
+Copyright © 2026 Javier San Andrés de Pedro.
+
+Taller Matrix Harris is free software: you can redistribute it and/or modify it under the terms of the GNU General Public License, version 3, as published by the Free Software Foundation. It is distributed without any warranty. See [LICENSE](LICENSE) for the full text.
+
+As an additional permission under section 7 of that license, you may combine the program with the Gurobi Optimizer libraries, and distribute the result, without the license applying to Gurobi itself.
+
+The license does not cover the screenshots of Gurobi's website in `app/ui/resources/gurobi`.
+
+The app uses Qt under the LGPL 3, along with other open-source libraries: see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

@@ -3601,14 +3601,22 @@ No image because they are empty: %1.</translation>
 
 Herramienta para crear, organizar y dibujar esquemas Matrix Harris, así como cualquier otro tipo de esquema jerárquico, con un dibujo automático que minimiza los cruces.
 
-Desarrollado por Javier San Andrés.
+© 2026 Javier San Andrés. Es software libre con la licencia GPL 3 y se ofrece sin ninguna garantía.
+
+Usa Qt, © The Qt Company Ltd. y otros colaboradores, con la licencia LGPL 3, además de HiGHS, JSON for Modern C++, WinSparkle y Expat.
 </source>
         <translation>Version %1
 
 A tool to create, organize and draw Matrix Harris diagrams, as well as any other kind of hierarchical diagram, with an automatic drawing that minimizes crossings.
 
-Developed by Javier San Andrés.
+© 2026 Javier San Andrés. It is free software under the GPL 3 license, with no warranty of any kind.
+
+It uses Qt, © The Qt Company Ltd. and other contributors, under the LGPL 3 license, as well as HiGHS, JSON for Modern C++, WinSparkle and Expat.
 </translation>
+    </message>
+    <message>
+        <source>Ver licencias</source>
+        <translation>View licenses</translation>
     </message>
     <message>
         <source>«%1» tiene cambios sin guardar. Si continúas sin guardarlos, se perderán.</source>
